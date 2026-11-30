@@ -5,6 +5,7 @@ extends Node
 
 var game: Node
 var t := 0.0
+var menushots := false
 var shot_dir := ""
 var shot_every := 4.0
 var next_shot := 2.0
@@ -20,9 +21,34 @@ func _ready() -> void:
 		if a.begins_with("--shots="): shot_dir = a.substr(8)
 		if a.begins_with("--char="): char_id = a.substr(7)
 		if a.begins_with("--time="): end_at = float(a.substr(7))
+		if a.begins_with("--menushots="): menushots = true; _menu_shots.call_deferred(a.substr(12))
 		if a.begins_with("--unlock="): unlock = Array(a.substr(9).split(","))
 
+## --menushots=DIR: save one picture of each menu, then quit.
+func _menu_shots(dir: String) -> void:
+	var snap := func(name: String):
+		await get_tree().create_timer(0.6, true, false, true).timeout
+		get_viewport().get_texture().get_image().save_png("%s/%s.png" % [dir, name])
+	await snap.call("title")
+	game._menu_settings(game._menu_title)
+	await snap.call("settings")
+	game.state = "select"
+	game._menu_character()
+	game._start_run("knight")
+	game.paths.set_race("elf")
+	game.paths.set_affinity("storm")
+	game._apply_trait("tank")
+	await get_tree().create_timer(3.0).timeout
+	game._menu_pause()
+	await snap.call("pause")
+	game.paths.unlock("moonbow")
+	game._on_player_died()
+	await snap.call("death")
+	get_tree().quit()
+
 func _process(delta: float) -> void:
+	if menushots:
+		return
 	t += delta
 	if game.menu and t > 0.5:
 		_press_menu()

@@ -59,6 +59,10 @@ var heart_t := 0.0
 var look := Vector2.ZERO
 var shard_streak := 0
 var last_shard_ms := 0
+static var quick_start := false   # "Try again" skips the title screen
+var settings := {"music": 0.8, "sfx": 0.9, "shake": true}
+const SETTINGS_PATH := "user://settings.cfg"
+const TITLE := "Mossgrove"
 
 # ================================================================ setup
 
@@ -80,7 +84,12 @@ func _ready() -> void:
 	for id in GameData.ENEMIES:
 		var img: Image = load(GameData.ENEMIES[id].texture).get_image()
 		blob_colors[id] = img.get_pixel(img.get_width() / 2, img.get_height() / 2 + 2)
-	_menu_character()
+	_load_settings()
+	if quick_start:
+		quick_start = false
+		_menu_character()
+	else:
+		_menu_title()
 	if "--autoplay" in OS.get_cmdline_user_args():
 		var bot: Node = load("res://tools/autoplay.gd").new()
 		bot.game = self
@@ -91,6 +100,7 @@ func _setup_input() -> void:
 		"left": [KEY_LEFT, KEY_A], "right": [KEY_RIGHT, KEY_D],
 		"up": [KEY_UP, KEY_W], "down": [KEY_DOWN, KEY_S],
 		"dash": [KEY_SPACE, KEY_SHIFT],
+		"pause": [KEY_ESCAPE, KEY_P],
 	}
 	for action in keys:
 		if InputMap.has_action(action):
@@ -122,6 +132,9 @@ func _setup_input() -> void:
 	rt.axis = JOY_AXIS_TRIGGER_RIGHT
 	rt.axis_value = 1.0
 	InputMap.action_add_event("dash", rt)
+	var start := InputEventJoypadButton.new()
+	start.button_index = JOY_BUTTON_START
+	InputMap.action_add_event("pause", start)
 	# Menus: make sure A presses buttons and the stick moves focus.
 	var acc := InputEventJoypadButton.new()
 	acc.button_index = JOY_BUTTON_A
@@ -417,8 +430,12 @@ func _start_run(char_id: String) -> void:
 	player.position = ARENA.size / 2
 	player.died.connect(_on_player_died)
 	world.add_child(player)
+	if camera.get_parent():
+		camera.get_parent().remove_child(camera)
 	player.add_child(camera)
+	camera.position = Vector2.ZERO
 	camera.make_current()
+	camera.reset_smoothing()
 	add_weapon(GameData.CHARACTERS[char_id].weapon, 1)
 	paths = preload("res://scripts/paths.gd").new()
 	paths.game = self
@@ -984,12 +1001,102 @@ func _paths_line() -> String:
 func _on_player_died() -> void:
 	state = "dead"
 	get_tree().paused = true
-	var box := _make_menu("You were blobbed", "Wave %d   Level %d   Kills %d" % [wave, level, kills])
-	_button(box, "Try again", func(): get_tree().paused = false; Spawning.change_scene_to_file("res://main.tscn"))
+	best_combo = max(best_combo, combo)
+	var c: Dictionary = GameData.CHARACTERS[player.char_id]
+	var build := "%s %s, %s affinity, %s" % [GameData.RACES[paths.race].name, c.name,
+		GameData.AFFINITIES[paths.affinity].name, GameData.TRAITS[trait_id].name]
+	var path_names: String = ", ".join(paths.owned.map(func(id): return GameData.PATHS[id].name))
+	var box := _make_menu("You were blobbed", "%s\nWave %d   Level %d   Kills %d   Best combo %d\nPaths: %s" % [
+		build, wave, level, kills, best_combo, path_names if path_names != "" else "none yet"])
+	_button(box, "Try again", func(): quick_start = true; _restart())
+	_button(box, "Title screen", _restart)
+
+func _restart() -> void:
+	get_tree().paused = false
+	Spawning.change_scene_to_file("res://main.tscn")
+
+# ================================================================ title, pause, settings
+
+func _menu_title() -> void:
+	state = "title"
+	get_tree().paused = false
+	if not camera.is_inside_tree():
+		world.add_child(camera)   # drifts over the forest until a run starts
+		camera.global_position = GameData.ARENA_SIZE / 2
+		camera.make_current()
+	var box := _make_menu(TITLE, "A calm forest. Very many blobs.")
+	box.get_child(0).add_theme_font_size_override("font_size", 52)
+	_button(box, "Play", func(): state = "select"; _menu_character())
+	_button(box, "Settings", _menu_settings.bind(_menu_title))
+
+func _process(delta: float) -> void:
+	if state == "title" and camera.get_parent() == world:
+		var t := Time.get_ticks_msec() / 1000.0
+		camera.global_position += Vector2(cos(t * 0.13), sin(t * 0.09)) * 30.0 * delta
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event.is_action_pressed("pause") and state == "wave" and menu == null and not get_tree().paused:
+		_menu_pause()
+
+func _menu_pause() -> void:
+	get_tree().paused = true
+	var box := _make_menu("Paused", "Wave %d" % wave)
+	_button(box, "Resume", func(): _close_menu(); get_tree().paused = false)
+	_button(box, "Settings", _menu_settings.bind(_menu_pause))
+	_button(box, "Quit to title", _restart)
+
+func _menu_settings(back: Callable) -> void:
+	var box := _make_menu("Settings", "Arrows or stick to change")
+	for key in ["music", "sfx"]:
+		var row := HBoxContainer.new()
+		var l := Label.new()
+		l.text = "Music" if key == "music" else "Sounds"
+		l.custom_minimum_size.x = 90
+		row.add_child(l)
+		var sl := HSlider.new()
+		sl.min_value = 0.0
+		sl.max_value = 1.0
+		sl.step = 0.05
+		sl.value = settings[key]
+		sl.custom_minimum_size.x = 260
+		sl.focus_mode = Control.FOCUS_ALL
+		sl.value_changed.connect(func(v): settings[key] = v; _apply_settings())
+		row.add_child(sl)
+		box.add_child(row)
+		if key == "music":
+			sl.call_deferred("grab_focus")
+	var cb := CheckButton.new()
+	cb.text = "Screen shake"
+	cb.button_pressed = settings.shake
+	cb.toggled.connect(func(on): settings.shake = on; _apply_settings())
+	box.add_child(cb)
+	_button(box, "Back", func(): _save_settings(); back.call())
+
+func _apply_settings() -> void:
+	for key in ["music", "sfx"]:
+		var bus := AudioServer.get_bus_index("Music" if key == "music" else "SFX")
+		AudioServer.set_bus_volume_db(bus, linear_to_db(maxf(settings[key], 0.0001)) + (-6.0 if key == "music" else 0.0))
+	if not settings.shake:
+		shake_amt = 0.0
+
+func _load_settings() -> void:
+	var cfg := ConfigFile.new()
+	if cfg.load(SETTINGS_PATH) == OK:
+		for k in settings:
+			settings[k] = cfg.get_value("settings", k, settings[k])
+	_apply_settings()
+
+func _save_settings() -> void:
+	var cfg := ConfigFile.new()
+	for k in settings:
+		cfg.set_value("settings", k, settings[k])
+	cfg.save(SETTINGS_PATH)
 
 # ================================================================ fx
 
 func shake(amount: float) -> void:
+	if not settings.shake:
+		return
 	shake_amt = max(shake_amt, amount)
 
 func popup(pos: Vector2, text: String, color := Color.WHITE, time := 0.8, size := 14, key := 0) -> Dictionary:
