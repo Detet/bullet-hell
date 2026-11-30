@@ -166,7 +166,8 @@ func take_hit(amount: float, cls: String, from_dir: Vector2, knockback: float, c
 	hp -= dmg
 	flash = 1.0
 	knock += from_dir * knockback / d.mass
-	game.popup(global_position + Vector2(0, -20), str(int(dmg)), Color(1, 0.9, 0.3) if crit else Color.WHITE)
+	sprite.scale *= Vector2(1.25, 0.8)  # punch; _squash eases it back
+	game.damage_number(self, dmg, crit)
 	if hp <= 0:
 		die()
 	return true
@@ -189,4 +190,5 @@ func die() -> void:
 		for i in d.split_count:
 			game.spawn_enemy(d.split, global_position + Vector2(randf_range(-20, 20), randf_range(-20, 20)), false)
 	game.on_enemy_killed(self)
+	game.death_pop(sprite.texture, sprite.global_position + sprite.offset * sprite.scale, d.radius)
 	queue_free()

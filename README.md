@@ -3,7 +3,8 @@
 Godot 4.5 game. Survive waves of blobs in a forest arena, with weapons that fire on their own.
 
 ## How to play
-- Move: WASD or arrows. Dash: Space or Shift.
+- Move: WASD, arrows, left stick or d-pad. Dash: Space, Shift, or gamepad A / B / bumpers / right trigger.
+- Menus: mouse, arrows or stick to pick, Enter or A to press.
 - Weapons and your ability fire automatically.
 - Stand inside a colored circle to capture it. Blobs rush in while you capture. You get a bonus when it's done.
 - Kills give money right away. Pick up blue shards for XP.

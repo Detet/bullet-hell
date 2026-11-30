@@ -139,6 +139,8 @@ func heal(amount: float) -> void:
 func _draw() -> void:
 	# Dash trail (drawn in local space).
 	for a in afterimages:
-		draw_texture(sprite.texture, to_local(a[0]) + sprite.offset - sprite.texture.get_size() / 2, Color(0.6, 0.9, 1, a[1]))
+		var k: float = 0.8 + a[1] * 0.4  # older ghosts shrink a little
+		var sz: Vector2 = sprite.texture.get_size() * k
+		draw_texture_rect(sprite.texture, Rect2(to_local(a[0]) + sprite.offset * k - sz / 2, sz), false, Color(0.55, 0.85, 1, a[1] * 0.7))
 	# Pickup radius hint.
 	draw_arc(Vector2.ZERO, stats.pickup, 0, TAU, 48, Color(0.5, 0.9, 1, 0.08), 2.0)

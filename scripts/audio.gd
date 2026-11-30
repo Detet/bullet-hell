@@ -15,7 +15,7 @@ const VOLUME := {  # dB per sound, tweak to taste
 	"hit": -12, "splat": -9, "coin": -16, "shard": -14, "dash": -8, "levelup": -4,
 	"explode": -6, "capture": -3, "shockwave": -6, "frost": -6, "volley": -8,
 	"shoot": -18, "swing": -12, "spit": -14, "leap": -12, "hurt": -4, "block": -10,
-	"click": -10, "buy": -6, "fuse": -14, "wave": -6,
+	"click": -10, "heartbeat": -4, "buy": -6, "fuse": -14, "wave": -6,
 }
 const MIN_GAP := 0.045  # seconds between two plays of the same sound
 

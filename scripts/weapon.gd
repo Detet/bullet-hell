@@ -11,6 +11,7 @@ var cd := 0.0
 var slot := 0
 var aim_dir := Vector2.RIGHT
 var swing := 0.0                 # >0 while a melee swing animates
+var kick := 0.0                  # recoil, pushes the gun back a little after a shot
 
 func setup(weapon_id: String, weapon_tier: int) -> void:
 	id = weapon_id
@@ -36,6 +37,7 @@ func _physics_process(delta: float) -> void:
 
 	cd -= delta * (1.0 + player.stats.attack_speed / 100.0)
 	swing = max(0.0, swing - delta * 4.0)
+	kick = max(0.0, kick - delta * 8.0)
 	var target = game.nearest_enemy(global_position, weapon_range())
 	if target:
 		aim_dir = (target.global_position - global_position).normalized()
@@ -47,6 +49,7 @@ func _physics_process(delta: float) -> void:
 func _fire(target: Node2D) -> void:
 	var dmg := damage()
 	Audio.play("swing" if data.kind == "melee" else ("volley" if id == "bow" else "shoot"), 0.15, -6.0 if id == "bow" else 0.0)
+	kick = 1.0
 	match data.kind:
 		"melee":
 			swing = 1.0
@@ -65,7 +68,8 @@ func _draw() -> void:
 	var tc: Color = GameData.TIER_COLORS[tier - 1]
 	var ang := aim_dir.angle()
 	draw_circle(Vector2.ZERO, 9, Color(0, 0, 0, 0.25))
-	draw_set_transform(Vector2.ZERO, ang + (sin(swing * PI) * data.get("arc", 0) * 0.8 if data.kind == "melee" else 0.0))
+	var back := -aim_dir * kick * (0.0 if data.kind == "melee" else 6.0)
+	draw_set_transform(back, ang + (sin(swing * PI) * data.get("arc", 0) * 0.8 if data.kind == "melee" else 0.0))
 	match id:
 		"sword":
 			draw_line(Vector2(-4, 0), Vector2(22, 0), c, 4)

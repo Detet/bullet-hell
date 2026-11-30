@@ -49,6 +49,12 @@ var trait_id := ""
 var shake_amt := 0.0
 var shop_offers: Array = []
 var items_owned: Array = []
+var combo := 0
+var combo_t := 0.0
+var best_combo := 0
+var droplets: Array = []       # blob bits that fly out on death and land as splats
+var heart_t := 0.0
+var look := Vector2.ZERO
 var shard_streak := 0
 var last_shard_ms := 0
 
@@ -92,6 +98,39 @@ func _setup_input() -> void:
 			var ev := InputEventKey.new()
 			ev.physical_keycode = k
 			InputMap.action_add_event(action, ev)
+	# Gamepad: left stick or d-pad moves, A / B / bumpers / right trigger dash.
+	var axes := {"left": [JOY_AXIS_LEFT_X, -1.0], "right": [JOY_AXIS_LEFT_X, 1.0],
+		"up": [JOY_AXIS_LEFT_Y, -1.0], "down": [JOY_AXIS_LEFT_Y, 1.0]}
+	var dpad := {"left": JOY_BUTTON_DPAD_LEFT, "right": JOY_BUTTON_DPAD_RIGHT,
+		"up": JOY_BUTTON_DPAD_UP, "down": JOY_BUTTON_DPAD_DOWN}
+	for action in axes:
+		InputMap.action_set_deadzone(action, 0.2)
+		var m := InputEventJoypadMotion.new()
+		m.axis = axes[action][0]
+		m.axis_value = axes[action][1]
+		InputMap.action_add_event(action, m)
+		var bt := InputEventJoypadButton.new()
+		bt.button_index = dpad[action]
+		InputMap.action_add_event(action, bt)
+	for btn in [JOY_BUTTON_A, JOY_BUTTON_B, JOY_BUTTON_LEFT_SHOULDER, JOY_BUTTON_RIGHT_SHOULDER]:
+		var bt := InputEventJoypadButton.new()
+		bt.button_index = btn
+		InputMap.action_add_event("dash", bt)
+	var rt := InputEventJoypadMotion.new()
+	rt.axis = JOY_AXIS_TRIGGER_RIGHT
+	rt.axis_value = 1.0
+	InputMap.action_add_event("dash", rt)
+	# Menus: make sure A presses buttons and the stick moves focus.
+	var acc := InputEventJoypadButton.new()
+	acc.button_index = JOY_BUTTON_A
+	if not InputMap.action_has_event("ui_accept", acc):
+		InputMap.action_add_event("ui_accept", acc)
+	for action in axes:
+		var m := InputEventJoypadMotion.new()
+		m.axis = axes[action][0]
+		m.axis_value = axes[action][1]
+		if not InputMap.action_has_event("ui_" + action, m):
+			InputMap.action_add_event("ui_" + action, m)
 
 func _build_world() -> void:
 	var outside := Sprite2D.new()
@@ -425,7 +464,13 @@ func _after_wave_menus() -> void:
 
 func _physics_process(delta: float) -> void:
 	shake_amt = max(0.0, shake_amt - delta * 30)
-	camera.offset = Vector2(randf_range(-1, 1), randf_range(-1, 1)) * shake_amt
+	if player:
+		# Look a bit ahead of where you're going, and zoom out gently in big fights.
+		look = look.lerp(player.velocity * 0.22, 0.05)
+		var crowd: float = clamp((enemies.size() - 30) / 90.0, 0.0, 1.0)
+		var z: float = lerpf(camera.zoom.x, 1.0 - crowd * 0.15, 0.02)
+		camera.zoom = Vector2(z, z)
+	camera.offset = look + Vector2(randf_range(-1, 1), randf_range(-1, 1)) * shake_amt
 	_update_fx(delta)
 	_update_fade()
 	if player:
@@ -442,6 +487,8 @@ func _physics_process(delta: float) -> void:
 	_update_grenades(delta)
 	_update_pickups(delta)
 	_contact_damage()
+	_update_combo(delta)
+	_update_heartbeat(delta)
 	enemies = enemies.filter(func(e): return is_instance_valid(e) and not e.dead)
 	if player.trait_data.has("bubble"):
 		player.bubble_cd -= delta
@@ -617,6 +664,16 @@ func _on_bullet_hit(body: Node, _i: int, _b: Dictionary, _l: int, _a: Area2D) ->
 
 func on_enemy_killed(e: Node2D) -> void:
 	kills += 1
+	combo += 1
+	combo_t = 2.5
+	if combo % 25 == 0:  # streak reward
+		var bonus := 5 + wave * 3
+		money += bonus
+		popup(player.global_position + Vector2(0, -70), "%d streak!  +%d$" % [combo, bonus], Color(1, 0.8, 0.4), 1.4)
+		Audio.play("coin", 0.0, 6.0)
+	if e.d.mass >= 4.0:
+		hitstop(0.07)
+		shake(5)
 	Audio.play("splat", 0.2)
 	Audio.play("coin", 0.05)
 	var greed: float = player.trait_data.get("greed", 0.0)
@@ -647,6 +704,8 @@ func _update_pickups(delta: float) -> void:
 		var dist: float = p.pos.distance_to(player.global_position)
 		if dist < pr:
 			p.pos = p.pos.move_toward(player.global_position, delta * (300 + (pr - dist) * 6))
+			if randf() < 0.3:  # sparkly trail while it flies to you
+				particles.append({"pos": p.pos + Vector2(0, -10), "vel": Vector2.ZERO, "t": 0.3, "color": Color(0.5, 0.95, 1), "size": 1.5})
 		if dist < 16:
 			pickups.erase(p)
 			_collect(p)
@@ -663,6 +722,7 @@ func _collect(p: Dictionary) -> void:
 			level += 1
 			pending_levels += 1
 			Audio.play("levelup", 0.0)
+			rings.append({"pos": player.global_position, "r": 10.0, "max": 160.0, "color": Color(0.5, 1, 1), "t": 1.0})
 			popup(player.global_position + Vector2(0, -50), "LEVEL UP!", Color(0.5, 1, 1), 1.2)
 			_sparks(player.global_position, Color(0.5, 1, 1), 20)
 
@@ -865,8 +925,64 @@ func _on_player_died() -> void:
 func shake(amount: float) -> void:
 	shake_amt = max(shake_amt, amount)
 
-func popup(pos: Vector2, text: String, color := Color.WHITE, time := 0.8) -> void:
-	popups.append({"pos": pos, "text": text, "color": color, "t": time, "max": time})
+func popup(pos: Vector2, text: String, color := Color.WHITE, time := 0.8, size := 14, key := 0) -> Dictionary:
+	var p := {"pos": pos, "text": text, "color": color, "t": time, "max": time, "vy": -90.0, "size": size, "key": key, "val": 0.0}
+	popups.append(p)
+	return p
+
+## Damage numbers hop up and fall; rapid hits on one blob add into one number.
+func damage_number(e: Node2D, dmg: float, crit: bool) -> void:
+	var key := e.get_instance_id()
+	for p in popups:
+		if p.key == key and p.max - p.t < 0.25 and not crit:
+			p.val += dmg
+			p.text = str(int(p.val))
+			p.t = p.max
+			p.size = min(22, 14 + int(p.val / 15.0))
+			return
+	var p := popup(e.global_position + Vector2(randf_range(-8, 8), -24), str(int(dmg)) + ("!" if crit else ""),
+		Color(1, 0.85, 0.25) if crit else Color.WHITE, 0.7, 20 if crit else 14, 0 if crit else key)
+	p.val = dmg
+	p.vy = -140.0 if crit else -100.0
+
+## Freeze-frame for a heartbeat on big moments. Uses real time, not game time.
+func hitstop(t: float) -> void:
+	if Engine.time_scale < 1.0:
+		return
+	Engine.time_scale = 0.05
+	get_tree().create_timer(t, true, false, true).timeout.connect(func(): Engine.time_scale = 1.0)
+
+## Squash the dead blob flat, then burst it into droplets that land as splats.
+func death_pop(tex: Texture2D, pos: Vector2, radius: float) -> void:
+	var ghost := Sprite2D.new()
+	ghost.texture = tex
+	ghost.global_position = pos
+	ghost.z_index = 30
+	add_child(ghost)
+	var tw := ghost.create_tween()
+	tw.tween_property(ghost, "scale", Vector2(1.5, 0.5), 0.07)
+	tw.tween_property(ghost, "scale", Vector2(0.2, 1.6), 0.06)
+	tw.parallel().tween_property(ghost, "modulate:a", 0.0, 0.06)
+	tw.tween_callback(ghost.queue_free)
+	var img_col: Color = tex.get_image().get_pixel(tex.get_width() / 2, tex.get_height() / 2 + 2)
+	for i in int(4 + radius / 5):
+		droplets.append({"pos": pos + Vector2(0, radius * 0.5), "z": 6.0, "vz": randf_range(120, 280),
+			"vel": Vector2(randf_range(50, 170), 0).rotated(randf() * TAU), "color": img_col, "r": randf_range(2, 4.5)})
+
+func _update_combo(delta: float) -> void:
+	combo_t -= delta
+	if combo_t <= 0 and combo > 0:
+		best_combo = max(best_combo, combo)
+		combo = 0
+
+func _update_heartbeat(delta: float) -> void:
+	if player.hp > player.stats.max_hp * 0.3:
+		heart_t = 0.0
+		return
+	heart_t -= delta
+	if heart_t <= 0:
+		heart_t = 0.9
+		Audio.play("heartbeat", 0.0)
 
 func _sparks(pos: Vector2, color: Color, n: int) -> void:
 	for i in n:
@@ -879,7 +995,8 @@ func _update_fx(delta: float) -> void:
 		p.t -= delta
 	particles = particles.filter(func(p): return p.t > 0)
 	for p in popups:
-		p.pos.y -= 30 * delta
+		p.vy += 260 * delta   # hop up, then settle
+		p.pos.y += min(p.vy, 10.0) * delta
 		p.t -= delta
 	popups = popups.filter(func(p): return p.t > 0)
 	for r in rings:
@@ -888,6 +1005,15 @@ func _update_fx(delta: float) -> void:
 	rings = rings.filter(func(r): return r.t > 0)
 	for s in splats:
 		s.a = max(0.0, s.a - delta * 0.01)
+	for d in droplets:
+		d.vz -= 900 * delta
+		d.z += d.vz * delta
+		d.pos += d.vel * delta
+		if d.z <= 0:
+			splats.append({"pos": d.pos, "color": d.color, "r": d.r * 1.6, "rot": randf() * TAU, "a": 0.5})
+	droplets = droplets.filter(func(d): return d.z > 0)
+	while splats.size() > 260:
+		splats.pop_front()
 	ground_fx.queue_redraw()
 	top_fx.queue_redraw()
 	glow_fx.queue_redraw()
@@ -939,6 +1065,9 @@ func _draw_top_fx() -> void:
 		top_fx.draw_texture_rect(shadow, Rect2(ground - Vector2(10, 4), Vector2(20, 8)), false, Color(1, 1, 1, 1 - h / 200))
 		top_fx.draw_circle(ground - Vector2(0, h), 6, Color(0.3, 0.3, 0.3))
 		top_fx.draw_circle(ground - Vector2(1, h + 2), 3, g.data.color)
+	for d in droplets:
+		top_fx.draw_circle(d.pos - Vector2(0, d.z), d.r, d.color)
+		top_fx.draw_circle(d.pos - Vector2(d.r * 0.3, d.z + d.r * 0.3), d.r * 0.35, Color(1, 1, 1, 0.5))
 	for r in rings:
 		top_fx.draw_set_transform(r.pos, 0, Vector2(1, 0.75))
 		top_fx.draw_arc(Vector2.ZERO, r.r, 0, TAU, 48, Color(r.color, r.t), 6 * r.t + 1)
@@ -947,14 +1076,29 @@ func _draw_top_fx() -> void:
 	var font := ThemeDB.fallback_font
 	for p in popups:
 		var a: float = min(1.0, p.t / p.max * 2.0)
-		top_fx.draw_string_outline(font, p.pos - Vector2(40, 0), p.text, HORIZONTAL_ALIGNMENT_CENTER, 80 if p.text.length() < 8 else 400, 14, 4, Color(0, 0, 0, a))
-		top_fx.draw_string(font, p.pos - Vector2(40, 0), p.text, HORIZONTAL_ALIGNMENT_CENTER, 80 if p.text.length() < 8 else 400, 14, Color(p.color, a))
+		var w := 80.0 if p.text.length() < 8 else 400.0
+		var at: Vector2 = p.pos - Vector2(w / 2, 0)
+		top_fx.draw_string_outline(font, at, p.text, HORIZONTAL_ALIGNMENT_CENTER, w, p.size, 4, Color(0, 0, 0, a * 0.8))
+		top_fx.draw_string(font, at, p.text, HORIZONTAL_ALIGNMENT_CENTER, w, p.size, Color(p.color, a))
 	if player and player.trait_data.has("bubble") and player.bubble_cd <= 0:
 		top_fx.draw_arc(player.global_position + Vector2(0, -14), 22, 0, TAU, 32, Color(0.6, 0.9, 1, 0.6), 2)
 
 func _draw_hud() -> void:
 	if player == null:
 		return
+	var vs0 := hud.size
+	# Low HP: soft red pulse at the screen edges.
+	if player.hp <= player.stats.max_hp * 0.3 and state == "wave":
+		var pulse: float = 0.5 + 0.5 * sin(Time.get_ticks_msec() / 1000.0 * TAU / 0.9)
+		for k in 6:
+			var m := 10.0 + k * 14.0
+			hud.draw_rect(Rect2(Vector2.ZERO, vs0).grow(-m), Color(0.9, 0.1, 0.15, (0.07 - k * 0.01) * (0.5 + pulse)), false, 14.0)
+	# Combo counter
+	if combo >= 5 and state == "wave":
+		var f2 := ThemeDB.fallback_font
+		var sz = 18 + min(combo, 60) / 4
+		hud.draw_string_outline(f2, Vector2(0, 74), "%d combo" % combo, HORIZONTAL_ALIGNMENT_CENTER, vs0.x, sz, 5, Color(0, 0, 0, 0.6))
+		hud.draw_string(f2, Vector2(0, 74), "%d combo" % combo, HORIZONTAL_ALIGNMENT_CENTER, vs0.x, sz, Color(1, 0.85, 0.5, clamp(combo_t, 0.0, 1.0)))
 	var font := ThemeDB.fallback_font
 	var vs := hud.size
 	# HP bar
