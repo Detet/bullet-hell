@@ -95,7 +95,7 @@ const WEAPONS := {
 		"damage": [10, 16, 25, 38], "cooldown": [1.8, 1.6, 1.4, 1.2], "range": 380, "blast": 90,
 		"knockback": 380, "scale": 0.8, "color": Color(1, 0.5, 0.2)},
 }
-const MAX_WEAPONS := 6
+const MAX_WEAPONS := 2  # one per hand
 const TIER_COLORS := [Color(0.85, 0.85, 0.85), Color(0.4, 0.7, 1), Color(0.8, 0.4, 1), Color(1, 0.35, 0.35)]
 
 # ---------------------------------------------------------------- enemies

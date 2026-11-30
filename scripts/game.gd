@@ -63,7 +63,7 @@ var last_shard_ms := 0
 static var quick_start := false   # "Try again" skips the title screen
 var settings := {"music": 0.8, "sfx": 0.9, "shake": true}
 const SETTINGS_PATH := "user://settings.cfg"
-const TITLE := "Mossgrove"
+const TITLE := "Naturalist"
 
 # ================================================================ setup
 
@@ -1031,7 +1031,7 @@ func _menu_title() -> void:
 		world.add_child(camera)   # drifts over the forest until a run starts
 		camera.global_position = GameData.ARENA_SIZE / 2
 		camera.make_current()
-	var box := _make_menu(TITLE, "A calm forest. Very many blobs.")
+	var box := _make_menu(TITLE, "The forest is restless.")
 	box.get_child(0).add_theme_font_size_override("font_size", 52)
 	_button(box, "Play", func(): state = "select"; _menu_character())
 	_button(box, "Settings", _menu_settings.bind(_menu_title))
