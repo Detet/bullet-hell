@@ -22,3 +22,8 @@ Godot 4.5 game. Survive waves of blobs in a forest arena, with weapons that fire
 - `tools/autoplay.gd`: test bot: `godot --path . -- --autoplay --shots=/some/dir --time=60` (add `--unlock=moonbow,phoenix` to force paths on, or `--menushots=/some/dir` to save a picture of each menu)
 
 Enemy bullets use the [BulletUpHell](https://github.com/Dark-Peace/BulletUpHell) plugin (MIT, in `addons/`).
+
+## How to add content
+- New weapon, item, blob, race, affinity or trait: add an entry to its table in `scripts/data.gd`. Blobs need a texture (add it in `tools/make_textures.py`) and a row in `SPAWN_TABLE`.
+- New path: add it to `PATHS` in `scripts/data.gd` (stat needs plus optional race / affinity / trait / hero), then code what it does in `scripts/paths.gd`.
+- Test: run the bot (see above). `--unlock=` forces paths on so you can see them right away.
