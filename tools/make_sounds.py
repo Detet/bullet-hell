@@ -178,6 +178,15 @@ def sfx():
     write(os.path.join(SFX, "click.wav"), bell(1200, 0.06), 0.35)
     write(os.path.join(SFX, "buy.wav"), np.concatenate([bell(988, 0.07), bell(1318, 0.3)]), 0.5)
     write(os.path.join(SFX, "fuse.wav"), lowpass(noise(0.5), 2500) * (0.5 + 0.5 * np.sin(2 * np.pi * 18 * t_(0.5))) * env(int(SR * 0.5), 0.05, 0.5, 1), 0.25)
+    d = 0.5  # heartbeat: two soft low thumps
+    hb = np.zeros(int(SR * d))
+    for o, a in ((0.0, 1.0), (0.18, 0.7)):
+        tt = t_(0.16)
+        th = sine(70 * np.exp(-tt * 6) + 40, 0.16) * env(len(tt), 0.004, 0.16, 6) * a
+        i = int(o * SR)
+        hb[i:i + len(th)] += th
+    write(os.path.join(SFX, "heartbeat.wav"), lowpass(hb, 400), 0.7)
+
     d = 1.6  # wave start: soft horn-like swell
     tt = t_(d)
     x = sum(lowpass(np.sign(sine(note(s, 196), d)) * 0.3, 900) for s in (0, 7))

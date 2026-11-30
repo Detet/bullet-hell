@@ -46,11 +46,23 @@ var level := 1
 var pending_levels := 0
 var kills := 0
 var trait_id := ""
+var paths: Node          # race, affinity, path unlocks (scripts/paths.gd)
+var path_offered := false
 var shake_amt := 0.0
 var shop_offers: Array = []
 var items_owned: Array = []
+var combo := 0
+var combo_t := 0.0
+var best_combo := 0
+var droplets: Array = []       # blob bits that fly out on death and land as splats
+var heart_t := 0.0
+var look := Vector2.ZERO
 var shard_streak := 0
 var last_shard_ms := 0
+static var quick_start := false   # "Try again" skips the title screen
+var settings := {"music": 0.8, "sfx": 0.9, "shake": true}
+const SETTINGS_PATH := "user://settings.cfg"
+const TITLE := "Mossgrove"
 
 # ================================================================ setup
 
@@ -72,7 +84,12 @@ func _ready() -> void:
 	for id in GameData.ENEMIES:
 		var img: Image = load(GameData.ENEMIES[id].texture).get_image()
 		blob_colors[id] = img.get_pixel(img.get_width() / 2, img.get_height() / 2 + 2)
-	_menu_character()
+	_load_settings()
+	if quick_start:
+		quick_start = false
+		_menu_character()
+	else:
+		_menu_title()
 	if "--autoplay" in OS.get_cmdline_user_args():
 		var bot: Node = load("res://tools/autoplay.gd").new()
 		bot.game = self
@@ -83,6 +100,7 @@ func _setup_input() -> void:
 		"left": [KEY_LEFT, KEY_A], "right": [KEY_RIGHT, KEY_D],
 		"up": [KEY_UP, KEY_W], "down": [KEY_DOWN, KEY_S],
 		"dash": [KEY_SPACE, KEY_SHIFT],
+		"pause": [KEY_ESCAPE, KEY_P],
 	}
 	for action in keys:
 		if InputMap.has_action(action):
@@ -92,6 +110,42 @@ func _setup_input() -> void:
 			var ev := InputEventKey.new()
 			ev.physical_keycode = k
 			InputMap.action_add_event(action, ev)
+	# Gamepad: left stick or d-pad moves, A / B / bumpers / right trigger dash.
+	var axes := {"left": [JOY_AXIS_LEFT_X, -1.0], "right": [JOY_AXIS_LEFT_X, 1.0],
+		"up": [JOY_AXIS_LEFT_Y, -1.0], "down": [JOY_AXIS_LEFT_Y, 1.0]}
+	var dpad := {"left": JOY_BUTTON_DPAD_LEFT, "right": JOY_BUTTON_DPAD_RIGHT,
+		"up": JOY_BUTTON_DPAD_UP, "down": JOY_BUTTON_DPAD_DOWN}
+	for action in axes:
+		InputMap.action_set_deadzone(action, 0.2)
+		var m := InputEventJoypadMotion.new()
+		m.axis = axes[action][0]
+		m.axis_value = axes[action][1]
+		InputMap.action_add_event(action, m)
+		var bt := InputEventJoypadButton.new()
+		bt.button_index = dpad[action]
+		InputMap.action_add_event(action, bt)
+	for btn in [JOY_BUTTON_A, JOY_BUTTON_B, JOY_BUTTON_LEFT_SHOULDER, JOY_BUTTON_RIGHT_SHOULDER]:
+		var bt := InputEventJoypadButton.new()
+		bt.button_index = btn
+		InputMap.action_add_event("dash", bt)
+	var rt := InputEventJoypadMotion.new()
+	rt.axis = JOY_AXIS_TRIGGER_RIGHT
+	rt.axis_value = 1.0
+	InputMap.action_add_event("dash", rt)
+	var start := InputEventJoypadButton.new()
+	start.button_index = JOY_BUTTON_START
+	InputMap.action_add_event("pause", start)
+	# Menus: make sure A presses buttons and the stick moves focus.
+	var acc := InputEventJoypadButton.new()
+	acc.button_index = JOY_BUTTON_A
+	if not InputMap.action_has_event("ui_accept", acc):
+		InputMap.action_add_event("ui_accept", acc)
+	for action in axes:
+		var m := InputEventJoypadMotion.new()
+		m.axis = axes[action][0]
+		m.axis_value = axes[action][1]
+		if not InputMap.action_has_event("ui_" + action, m):
+			InputMap.action_add_event("ui_" + action, m)
 
 func _build_world() -> void:
 	var outside := Sprite2D.new()
@@ -376,13 +430,20 @@ func _start_run(char_id: String) -> void:
 	player.position = ARENA.size / 2
 	player.died.connect(_on_player_died)
 	world.add_child(player)
+	if camera.get_parent():
+		camera.get_parent().remove_child(camera)
 	player.add_child(camera)
+	camera.position = Vector2.ZERO
 	camera.make_current()
+	camera.reset_smoothing()
 	add_weapon(GameData.CHARACTERS[char_id].weapon, 1)
+	paths = preload("res://scripts/paths.gd").new()
+	paths.game = self
+	add_child(paths)
 
 func _apply_trait(id: String) -> void:
 	trait_id = id
-	player.trait_data = GameData.TRAITS[id]
+	player.trait_data = GameData.TRAITS[id].duplicate()  # paths may change it
 	player.add_stats(GameData.TRAITS[id].stats)
 	player.hp = player.stats.max_hp
 	_next_wave()
@@ -392,6 +453,8 @@ func _next_wave() -> void:
 	wave_len = min(60.0, 25.0 + wave * 5.0)
 	wave_time = 0.0
 	player.hp = player.stats.max_hp
+	paths.new_wave()
+	path_offered = false
 	for z in zones:
 		z.done = false
 		z.progress = 0.0
@@ -419,13 +482,22 @@ func _after_wave_menus() -> void:
 	if pending_levels > 0:
 		pending_levels -= 1
 		_menu_level_up()
+	elif not path_offered and not paths.ready_list().is_empty():
+		path_offered = true
+		_menu_path()
 	else:
 		_roll_shop()
 		_menu_shop()
 
 func _physics_process(delta: float) -> void:
 	shake_amt = max(0.0, shake_amt - delta * 30)
-	camera.offset = Vector2(randf_range(-1, 1), randf_range(-1, 1)) * shake_amt
+	if player:
+		# Look a bit ahead of where you're going, and zoom out gently in big fights.
+		look = look.lerp(player.velocity * 0.22, 0.05)
+		var crowd: float = clamp((enemies.size() - 30) / 90.0, 0.0, 1.0)
+		var z: float = lerpf(camera.zoom.x, 1.0 - crowd * 0.15, 0.02)
+		camera.zoom = Vector2(z, z)
+	camera.offset = look + Vector2(randf_range(-1, 1), randf_range(-1, 1)) * shake_amt
 	_update_fx(delta)
 	_update_fade()
 	if player:
@@ -442,6 +514,9 @@ func _physics_process(delta: float) -> void:
 	_update_grenades(delta)
 	_update_pickups(delta)
 	_contact_damage()
+	_update_combo(delta)
+	_update_heartbeat(delta)
+	paths.update(delta)
 	enemies = enemies.filter(func(e): return is_instance_valid(e) and not e.dead)
 	if player.trait_data.has("bubble"):
 		player.bubble_cd -= delta
@@ -480,7 +555,8 @@ func _pick_enemy() -> String:
 func spawn_enemy(type: String, pos: Vector2, scaled := true) -> void:
 	var e := EnemyScript.new()
 	e.game = self
-	e.setup(type, 1.0 + (wave - 1) * 0.3 if scaled else 1.0)
+	e.elite = scaled and wave >= GameData.ELITE_FROM and randf() < GameData.ELITE_CHANCE
+	e.setup(type, 1.0 + (wave - 1) * 0.35 if scaled else 1.0)
 	e.position = pos
 	world.add_child(e)
 	enemies.append(e)
@@ -497,6 +573,13 @@ func nearest_enemy(pos: Vector2, max_range: float) -> Node2D:
 			best = e
 	return best
 
+## Mender blobs: heal blobs around them (kill menders first).
+func enemy_heal(from: Node2D, radius: float, frac: float) -> void:
+	rings.append({"pos": from.global_position, "r": 10.0, "max": radius, "color": Color(0.5, 1, 0.85), "t": 0.8})
+	for e in enemies:
+		if is_instance_valid(e) and not e.dead and e != from and e.global_position.distance_to(from.global_position) < radius:
+			e.hp = min(e.max_hp, e.hp + e.max_hp * frac)
+
 func enemy_shoot(pos: Vector2, pattern: String, angle: float) -> void:
 	muzzle.global_position = pos + Vector2(0, -12)
 	muzzle.rotation = angle
@@ -507,11 +590,14 @@ func enemy_shoot(pos: Vector2, pattern: String, angle: float) -> void:
 
 func _roll_crit(dmg: float) -> Array:
 	var crit: bool = randf() * 100.0 < player.stats.crit
-	return [dmg * (2.0 if crit else 1.0), crit]
+	var mult := 3.0 if paths and paths.has("deadeye") else 2.0
+	return [dmg * (mult if crit else 1.0), crit]
 
 func _hit(e: Node2D, dmg: float, cls: String, dir: Vector2, kb: float) -> bool:
 	var r := _roll_crit(dmg)
 	var landed: bool = e.take_hit(r[0], cls, dir, kb, r[1])
+	if landed:
+		paths.on_hit(e, r[0], r[1])
 	if not landed and not e.dead:
 		Audio.play("block")
 	if landed:
@@ -530,8 +616,8 @@ func melee_hit(pos: Vector2, dir: Vector2, reach: float, arc: float, dmg: float,
 			_hit(e, dmg, data["class"], to.normalized(), data.knockback)
 
 func spawn_projectile(pos: Vector2, vel: Vector2, dmg: float, data: Dictionary, reach: float) -> void:
-	projectiles.append({"pos": pos, "vel": vel, "dmg": dmg, "cls": data["class"], "pierce": data.get("pierce", 0),
-		"life": reach / vel.length(), "kb": data.knockback, "burn": data.get("burn", 0.0), "color": data.color, "hit": {}})
+	projectiles.append({"pos": pos, "vel": vel, "dmg": dmg, "cls": data["class"], "pierce": data.get("pierce", 0) + (1 if paths.has("deadeye") else 0),
+		"life": reach / vel.length(), "kb": data.knockback, "burn": data.get("burn", 0.0), "slow": data.get("slow", 0.0), "color": data.color, "hit": {}})
 
 func _update_projectiles(delta: float) -> void:
 	for p in projectiles.duplicate():
@@ -549,6 +635,8 @@ func _update_projectiles(delta: float) -> void:
 				if _hit(e, p.dmg, p.cls, dir, p.kb):
 					if p.burn > 0:
 						e.apply_burn(p.burn + player.stats.elemental * 0.5, 2.0)
+					if p.slow > 0 and is_instance_valid(e):
+						e.apply_slow(p.slow, 1.5)
 					p.pierce -= 1
 				else:
 					p.pierce = -1  # blocked by a shield
@@ -585,7 +673,10 @@ func explosion(pos: Vector2, radius: float, dmg: float, from_enemy: bool) -> voi
 		if is_instance_valid(e) and not e.dead and e.global_position.distance_to(pos) < radius:
 			e.take_hit(dmg * 3.0, "elemental", (e.global_position - pos).normalized(), 400)
 
-func cast_ability(p: Node2D, ab: Dictionary) -> void:
+func cast_ability(p: Node2D, ab: Dictionary, echo := false) -> void:
+	if state != "wave":
+		return
+	paths.on_ability(ab, echo)
 	var dmg: float = ab.damage + p.stats.get(ab.scale, 0.0) * 2.0
 	dmg *= 1.0 + p.stats.damage / 100.0
 	Audio.play({"Shockwave": "shockwave", "Frost Nova": "frost", "Volley": "volley"}[ab.name], 0.05)
@@ -609,6 +700,8 @@ func _contact_damage() -> void:
 	for e in enemies:
 		if is_instance_valid(e) and not e.dead and e.z < 20 and e.d.contact > 0:
 			if e.global_position.distance_to(player.global_position) < e.d.radius + player.HITBOX:
+				if player.invuln <= 0:
+					paths.on_touched(e)
 				player.take_damage(e.d.contact + floor(wave / 3.0))
 
 func _on_bullet_hit(body: Node, _i: int, _b: Dictionary, _l: int, _a: Area2D) -> void:
@@ -617,13 +710,25 @@ func _on_bullet_hit(body: Node, _i: int, _b: Dictionary, _l: int, _a: Area2D) ->
 
 func on_enemy_killed(e: Node2D) -> void:
 	kills += 1
+	paths.on_kill(e)
+	combo += 1
+	combo_t = 2.5
+	if combo % 25 == 0:  # streak reward
+		var bonus := 5 + wave * 3
+		money += bonus
+		popup(player.global_position + Vector2(0, -70), "%d streak!  +%d$" % [combo, bonus], Color(1, 0.8, 0.4), 1.4)
+		Audio.play("coin", 0.0, 6.0)
+	if e.d.mass >= 4.0:
+		hitstop(0.07)
+		shake(5)
 	Audio.play("splat", 0.2)
 	Audio.play("coin", 0.05)
 	var greed: float = player.trait_data.get("greed", 0.0)
-	var gain := int(round(e.d.money * (1.0 + greed) * (1.0 + wave * 0.1)))
+	var loot := 4 if e.elite else 1
+	var gain := int(round(e.d.money * loot * (1.0 + greed) * (1.0 + wave * 0.05)))
 	money += gain   # money arrives automatically on kill
 	popup(e.global_position + Vector2(10, -30), "+%d$" % gain, Color(1, 0.85, 0.3), 0.7)
-	for i in e.d.xp:
+	for i in e.d.xp * loot:
 		pickups.append({"pos": e.global_position, "z": 0.0, "vz": randf_range(150, 260),
 			"vel": Vector2(randf_range(-90, 90), randf_range(-90, 90)), "kind": "xp", "value": 1.0})
 	splats.append({"pos": e.global_position, "color": blob_colors.get(e.type, Color.GREEN), "r": e.d.radius * randf_range(1.0, 1.6), "rot": randf() * TAU, "a": 0.55})
@@ -647,6 +752,8 @@ func _update_pickups(delta: float) -> void:
 		var dist: float = p.pos.distance_to(player.global_position)
 		if dist < pr:
 			p.pos = p.pos.move_toward(player.global_position, delta * (300 + (pr - dist) * 6))
+			if randf() < 0.3:  # sparkly trail while it flies to you
+				particles.append({"pos": p.pos + Vector2(0, -10), "vel": Vector2.ZERO, "t": 0.3, "color": Color(0.5, 0.95, 1), "size": 1.5})
 		if dist < 16:
 			pickups.erase(p)
 			_collect(p)
@@ -657,12 +764,14 @@ func _collect(p: Dictionary) -> void:
 			shard_streak = shard_streak + 1 if Time.get_ticks_msec() - last_shard_ms < 400 else 0
 			last_shard_ms = Time.get_ticks_msec()
 			Audio.play("shard", 0.0, 0.0, shard_streak)
-		xp += p.value * (1.0 + player.trait_data.get("scholar", 0.0))
+		paths.on_collect_shard()
+		xp += p.value * (1.0 + player.trait_data.get("scholar", 0.0) + paths.xp_bonus())
 		while xp >= xp_needed():
 			xp -= xp_needed()
 			level += 1
 			pending_levels += 1
 			Audio.play("levelup", 0.0)
+			rings.append({"pos": player.global_position, "r": 10.0, "max": 160.0, "color": Color(0.5, 1, 1), "t": 1.0})
 			popup(player.global_position + Vector2(0, -50), "LEVEL UP!", Color(0.5, 1, 1), 1.2)
 			_sparks(player.global_position, Color(0.5, 1, 1), 20)
 
@@ -739,15 +848,15 @@ func add_weapon(id: String, tier: int) -> bool:
 
 func _roll_shop() -> void:
 	shop_offers.clear()
-	for i in 4:
-		if randf() < 0.5:
+	for i in 5:
+		if randf() < 0.45:
 			var id: String = GameData.WEAPONS.keys().pick_random()
 			var tier := 2 if (wave >= 4 and randf() < 0.3) else 1
 			shop_offers.append({"kind": "weapon", "id": id, "tier": tier,
-				"price": int(GameData.WEAPONS[id].price * tier * 1.6 * (1.0 + wave * 0.12))})
+				"price": int(GameData.WEAPONS[id].price * tier * 1.6 * (1.0 + wave * 0.25))})
 		else:
 			var id: String = GameData.ITEMS.keys().pick_random()
-			shop_offers.append({"kind": "item", "id": id, "price": int(GameData.ITEMS[id].price * (1.0 + wave * 0.12))})
+			shop_offers.append({"kind": "item", "id": id, "price": int(GameData.ITEMS[id].price * (1.0 + wave * 0.25))})
 
 func _buy(i: int) -> void:
 	var o: Dictionary = shop_offers[i]
@@ -773,19 +882,21 @@ func _close_menu() -> void:
 
 func _make_menu(title: String, subtitle: String) -> VBoxContainer:
 	_close_menu()
-	menu = PanelContainer.new()
+	menu = CenterContainer.new()
+	menu.set_anchors_preset(Control.PRESET_FULL_RECT)
+	ui.add_child(menu)
+	var panel := PanelContainer.new()
+	menu.add_child(panel)
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = Color(0.06, 0.09, 0.08, 0.92)
 	sb.border_color = Color(0.5, 0.8, 0.6, 0.6)
 	sb.set_border_width_all(2)
 	sb.set_corner_radius_all(10)
 	sb.set_content_margin_all(18)
-	menu.add_theme_stylebox_override("panel", sb)
-	menu.set_anchors_preset(Control.PRESET_CENTER)
-	ui.add_child(menu)
+	panel.add_theme_stylebox_override("panel", sb)
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 8)
-	menu.add_child(box)
+	panel.add_child(box)
 	var l := Label.new()
 	l.text = title
 	l.add_theme_font_size_override("font_size", 28)
@@ -797,7 +908,6 @@ func _make_menu(title: String, subtitle: String) -> VBoxContainer:
 		s.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		s.modulate = Color(0.8, 0.9, 0.85)
 		box.add_child(s)
-	menu.resized.connect(func(): if is_instance_valid(menu): menu.position = (get_viewport().get_visible_rect().size - menu.size) / 2)
 	return box
 
 func _button(box: Container, text: String, cb: Callable, enabled := true) -> Button:
@@ -808,8 +918,8 @@ func _button(box: Container, text: String, cb: Callable, enabled := true) -> But
 	b.pressed.connect(func(): Audio.play("click", 0.05))
 	b.pressed.connect(cb)
 	box.add_child(b)
-	if box.get_child_count() <= 3 or not box.get_children().any(func(c): return c is Button and c.has_focus()):
-		b.call_deferred("grab_focus")
+	if box.get_children().filter(func(c): return c is Button and not c.disabled).size() == 1 and enabled:
+		b.call_deferred("grab_focus")  # first usable button gets keyboard focus
 	return b
 
 func _menu_character() -> void:
@@ -817,7 +927,29 @@ func _menu_character() -> void:
 	var box := _make_menu("Choose your hero", "Arrows + Enter, or click")
 	for id in GameData.CHARACTERS:
 		var c: Dictionary = GameData.CHARACTERS[id]
-		_button(box, "%s\n%s" % [c.name, c.desc], func(): _start_run(id); _menu_trait())
+		_button(box, "%s\n%s" % [c.name, c.desc], func(): _start_run(id); _menu_race())
+
+func _menu_race() -> void:
+	var box := _make_menu("Choose your race", "Some paths only open for one race")
+	for id in GameData.RACES:
+		var r: Dictionary = GameData.RACES[id]
+		_button(box, "%s\n%s" % [r.name, r.desc], func(): paths.set_race(id); _menu_affinity())
+
+func _menu_affinity() -> void:
+	var box := _make_menu("Choose an affinity", "Your element. It adds an effect to your hits")
+	for id in GameData.AFFINITIES:
+		var a: Dictionary = GameData.AFFINITIES[id]
+		_button(box, "%s\n%s" % [a.name, a.desc], func(): paths.set_affinity(id); _menu_trait())
+
+## A path opens when your stats (and race / affinity / trait / hero) match.
+func _menu_path() -> void:
+	var box := _make_menu("A path opens!", "Your build unlocked something. Pick one (%d/%d paths)" % [paths.owned.size() + 1, GameData.MAX_PATHS])
+	var ids: Array = paths.ready_list()
+	ids.shuffle()
+	for id in ids.slice(0, 3):
+		var p: Dictionary = GameData.PATHS[id]
+		_button(box, "%s\n%s" % [p.name, p.desc], func(): paths.unlock(id); _after_wave_menus())
+	_button(box, "Skip for now", _after_wave_menus)
 
 func _menu_trait() -> void:
 	var box := _make_menu("Choose a trait", "Every trait has an upside and a downside")
@@ -829,13 +961,13 @@ func _menu_level_up() -> void:
 	var box := _make_menu("Level up!", "Pick one")
 	var picks := GameData.LEVEL_UPS.duplicate()
 	picks.shuffle()
-	for i in 4:
+	for i in (5 if paths.race == "human" else 4):
 		var up: Dictionary = picks[i]
 		var k: String = up.keys()[0]
 		_button(box, "+%s %s" % [str(up[k]), GameData.STAT_NAMES[k]], func(): player.add_stats(up); _after_wave_menus())
 
 func _menu_shop() -> void:
-	var box := _make_menu("Shop  -  wave %d done" % wave, "Money: %d$     Weapons %d/%d (buy a copy to merge)" % [money, player.weapons.size(), GameData.MAX_WEAPONS])
+	var box := _make_menu("Shop  -  wave %d done" % wave, "Money: %d$     Weapons %d/%d (buy a copy to merge)" % [money, player.weapons.size(), GameData.MAX_WEAPONS] + _paths_line())
 	for i in shop_offers.size():
 		var o: Dictionary = shop_offers[i]
 		var label := ""
@@ -848,24 +980,183 @@ func _menu_shop() -> void:
 			for k in it.stats:
 				parts.append("%s%s %s" % ["+" if it.stats[k] > 0 else "", str(it.stats[k]), GameData.STAT_NAMES[k]])
 			label = "%s  (%s)  -  %d$" % [it.name, ", ".join(parts), o.price]
-		_button(box, label, _buy.bind(i), money >= o.price)
+		var fits: bool = o.kind != "weapon" or player.weapons.size() < GameData.MAX_WEAPONS \
+			or player.weapons.any(func(w): return w.id == o.id and w.tier == o.tier and o.tier < 4)
+		if not fits:
+			label += "  (slots full)"
+		_button(box, label, _buy.bind(i), money >= o.price and fits)
 	var reroll := 2 + wave
 	_button(box, "Reroll  -  %d$" % reroll, func(): if money >= reroll: money -= reroll; _roll_shop(); _menu_shop(), money >= reroll)
 	_button(box, "Start wave %d  >" % (wave + 1), _next_wave)
 
+func _paths_line() -> String:
+	var s := ""
+	if not paths.owned.is_empty():
+		s += "\nYour paths: " + ", ".join(paths.owned.map(func(id): return GameData.PATHS[id].name))
+	var h: String = paths.hints(2)
+	if h != "" and paths.owned.size() < GameData.MAX_PATHS:
+		s += "\nCloser to: " + h
+	return s
+
 func _on_player_died() -> void:
 	state = "dead"
 	get_tree().paused = true
-	var box := _make_menu("You were blobbed", "Wave %d   Level %d   Kills %d" % [wave, level, kills])
-	_button(box, "Try again", func(): get_tree().paused = false; Spawning.change_scene_to_file("res://main.tscn"))
+	best_combo = max(best_combo, combo)
+	var c: Dictionary = GameData.CHARACTERS[player.char_id]
+	var build := "%s %s, %s affinity, %s" % [GameData.RACES[paths.race].name, c.name,
+		GameData.AFFINITIES[paths.affinity].name, GameData.TRAITS[trait_id].name]
+	var path_names: String = ", ".join(paths.owned.map(func(id): return GameData.PATHS[id].name))
+	var box := _make_menu("You were blobbed", "%s\nWave %d   Level %d   Kills %d   Best combo %d\nPaths: %s" % [
+		build, wave, level, kills, best_combo, path_names if path_names != "" else "none yet"])
+	_button(box, "Try again", func(): quick_start = true; _restart())
+	_button(box, "Title screen", _restart)
+
+func _restart() -> void:
+	get_tree().paused = false
+	Spawning.change_scene_to_file("res://main.tscn")
+
+# ================================================================ title, pause, settings
+
+func _menu_title() -> void:
+	state = "title"
+	get_tree().paused = false
+	if not camera.is_inside_tree():
+		world.add_child(camera)   # drifts over the forest until a run starts
+		camera.global_position = GameData.ARENA_SIZE / 2
+		camera.make_current()
+	var box := _make_menu(TITLE, "A calm forest. Very many blobs.")
+	box.get_child(0).add_theme_font_size_override("font_size", 52)
+	_button(box, "Play", func(): state = "select"; _menu_character())
+	_button(box, "Settings", _menu_settings.bind(_menu_title))
+
+func _process(delta: float) -> void:
+	if state == "title" and camera.get_parent() == world:
+		var t := Time.get_ticks_msec() / 1000.0
+		camera.global_position += Vector2(cos(t * 0.13), sin(t * 0.09)) * 30.0 * delta
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event.is_action_pressed("pause") and state == "wave" and menu == null and not get_tree().paused:
+		_menu_pause()
+
+func _menu_pause() -> void:
+	get_tree().paused = true
+	var box := _make_menu("Paused", "Wave %d" % wave)
+	_button(box, "Resume", func(): _close_menu(); get_tree().paused = false)
+	_button(box, "Settings", _menu_settings.bind(_menu_pause))
+	_button(box, "Quit to title", _restart)
+
+func _menu_settings(back: Callable) -> void:
+	var box := _make_menu("Settings", "Arrows or stick to change")
+	for key in ["music", "sfx"]:
+		var row := HBoxContainer.new()
+		var l := Label.new()
+		l.text = "Music" if key == "music" else "Sounds"
+		l.custom_minimum_size.x = 90
+		row.add_child(l)
+		var sl := HSlider.new()
+		sl.min_value = 0.0
+		sl.max_value = 1.0
+		sl.step = 0.05
+		sl.value = settings[key]
+		sl.custom_minimum_size.x = 260
+		sl.focus_mode = Control.FOCUS_ALL
+		sl.value_changed.connect(func(v): settings[key] = v; _apply_settings())
+		row.add_child(sl)
+		box.add_child(row)
+		if key == "music":
+			sl.call_deferred("grab_focus")
+	var cb := CheckButton.new()
+	cb.text = "Screen shake"
+	cb.button_pressed = settings.shake
+	cb.toggled.connect(func(on): settings.shake = on; _apply_settings())
+	box.add_child(cb)
+	_button(box, "Back", func(): _save_settings(); back.call())
+
+func _apply_settings() -> void:
+	for key in ["music", "sfx"]:
+		var bus := AudioServer.get_bus_index("Music" if key == "music" else "SFX")
+		AudioServer.set_bus_volume_db(bus, linear_to_db(maxf(settings[key], 0.0001)) + (-6.0 if key == "music" else 0.0))
+	if not settings.shake:
+		shake_amt = 0.0
+
+func _load_settings() -> void:
+	var cfg := ConfigFile.new()
+	if cfg.load(SETTINGS_PATH) == OK:
+		for k in settings:
+			settings[k] = cfg.get_value("settings", k, settings[k])
+	_apply_settings()
+
+func _save_settings() -> void:
+	var cfg := ConfigFile.new()
+	for k in settings:
+		cfg.set_value("settings", k, settings[k])
+	cfg.save(SETTINGS_PATH)
 
 # ================================================================ fx
 
 func shake(amount: float) -> void:
+	if not settings.shake:
+		return
 	shake_amt = max(shake_amt, amount)
 
-func popup(pos: Vector2, text: String, color := Color.WHITE, time := 0.8) -> void:
-	popups.append({"pos": pos, "text": text, "color": color, "t": time, "max": time})
+func popup(pos: Vector2, text: String, color := Color.WHITE, time := 0.8, size := 14, key := 0) -> Dictionary:
+	var p := {"pos": pos, "text": text, "color": color, "t": time, "max": time, "vy": -90.0, "size": size, "key": key, "val": 0.0}
+	popups.append(p)
+	return p
+
+## Damage numbers hop up and fall; rapid hits on one blob add into one number.
+func damage_number(e: Node2D, dmg: float, crit: bool) -> void:
+	var key := e.get_instance_id()
+	for p in popups:
+		if p.key == key and p.max - p.t < 0.25 and not crit:
+			p.val += dmg
+			p.text = str(int(p.val))
+			p.t = p.max
+			p.size = min(22, 14 + int(p.val / 15.0))
+			return
+	var p := popup(e.global_position + Vector2(randf_range(-8, 8), -24), str(int(dmg)) + ("!" if crit else ""),
+		Color(1, 0.85, 0.25) if crit else Color.WHITE, 0.7, 20 if crit else 14, 0 if crit else key)
+	p.val = dmg
+	p.vy = -140.0 if crit else -100.0
+
+## Freeze-frame for a heartbeat on big moments. Uses real time, not game time.
+func hitstop(t: float) -> void:
+	if Engine.time_scale < 1.0:
+		return
+	Engine.time_scale = 0.05
+	get_tree().create_timer(t, true, false, true).timeout.connect(func(): Engine.time_scale = 1.0)
+
+## Squash the dead blob flat, then burst it into droplets that land as splats.
+func death_pop(tex: Texture2D, pos: Vector2, radius: float) -> void:
+	var ghost := Sprite2D.new()
+	ghost.texture = tex
+	ghost.global_position = pos
+	ghost.z_index = 30
+	add_child(ghost)
+	var tw := ghost.create_tween()
+	tw.tween_property(ghost, "scale", Vector2(1.5, 0.5), 0.07)
+	tw.tween_property(ghost, "scale", Vector2(0.2, 1.6), 0.06)
+	tw.parallel().tween_property(ghost, "modulate:a", 0.0, 0.06)
+	tw.tween_callback(ghost.queue_free)
+	var img_col: Color = tex.get_image().get_pixel(tex.get_width() / 2, tex.get_height() / 2 + 2)
+	for i in int(4 + radius / 5):
+		droplets.append({"pos": pos + Vector2(0, radius * 0.5), "z": 6.0, "vz": randf_range(120, 280),
+			"vel": Vector2(randf_range(50, 170), 0).rotated(randf() * TAU), "color": img_col, "r": randf_range(2, 4.5)})
+
+func _update_combo(delta: float) -> void:
+	combo_t -= delta
+	if combo_t <= 0 and combo > 0:
+		best_combo = max(best_combo, combo)
+		combo = 0
+
+func _update_heartbeat(delta: float) -> void:
+	if player.hp > player.stats.max_hp * 0.3:
+		heart_t = 0.0
+		return
+	heart_t -= delta
+	if heart_t <= 0:
+		heart_t = 0.9
+		Audio.play("heartbeat", 0.0)
 
 func _sparks(pos: Vector2, color: Color, n: int) -> void:
 	for i in n:
@@ -878,7 +1169,8 @@ func _update_fx(delta: float) -> void:
 		p.t -= delta
 	particles = particles.filter(func(p): return p.t > 0)
 	for p in popups:
-		p.pos.y -= 30 * delta
+		p.vy += 260 * delta   # hop up, then settle
+		p.pos.y += min(p.vy, 10.0) * delta
 		p.t -= delta
 	popups = popups.filter(func(p): return p.t > 0)
 	for r in rings:
@@ -887,6 +1179,15 @@ func _update_fx(delta: float) -> void:
 	rings = rings.filter(func(r): return r.t > 0)
 	for s in splats:
 		s.a = max(0.0, s.a - delta * 0.01)
+	for d in droplets:
+		d.vz -= 900 * delta
+		d.z += d.vz * delta
+		d.pos += d.vel * delta
+		if d.z <= 0:
+			splats.append({"pos": d.pos, "color": d.color, "r": d.r * 1.6, "rot": randf() * TAU, "a": 0.5})
+	droplets = droplets.filter(func(d): return d.z > 0)
+	while splats.size() > 260:
+		splats.pop_front()
 	ground_fx.queue_redraw()
 	top_fx.queue_redraw()
 	glow_fx.queue_redraw()
@@ -923,6 +1224,8 @@ func _draw_ground_fx() -> void:
 
 func _draw_glow_fx() -> void:
 	var glow := preload("res://assets/glow.png")
+	if paths:
+		paths.draw_glow(glow_fx)
 	for p in projectiles:
 		glow_fx.draw_line(p.pos, p.pos - p.vel * 0.03, Color(p.color, 0.35), 4)
 		glow_fx.draw_texture_rect(glow, Rect2(p.pos - Vector2(12, 12), Vector2(24, 24)), false, p.color)
@@ -938,6 +1241,9 @@ func _draw_top_fx() -> void:
 		top_fx.draw_texture_rect(shadow, Rect2(ground - Vector2(10, 4), Vector2(20, 8)), false, Color(1, 1, 1, 1 - h / 200))
 		top_fx.draw_circle(ground - Vector2(0, h), 6, Color(0.3, 0.3, 0.3))
 		top_fx.draw_circle(ground - Vector2(1, h + 2), 3, g.data.color)
+	for d in droplets:
+		top_fx.draw_circle(d.pos - Vector2(0, d.z), d.r, d.color)
+		top_fx.draw_circle(d.pos - Vector2(d.r * 0.3, d.z + d.r * 0.3), d.r * 0.35, Color(1, 1, 1, 0.5))
 	for r in rings:
 		top_fx.draw_set_transform(r.pos, 0, Vector2(1, 0.75))
 		top_fx.draw_arc(Vector2.ZERO, r.r, 0, TAU, 48, Color(r.color, r.t), 6 * r.t + 1)
@@ -946,14 +1252,29 @@ func _draw_top_fx() -> void:
 	var font := ThemeDB.fallback_font
 	for p in popups:
 		var a: float = min(1.0, p.t / p.max * 2.0)
-		top_fx.draw_string_outline(font, p.pos - Vector2(40, 0), p.text, HORIZONTAL_ALIGNMENT_CENTER, 80 if p.text.length() < 8 else 400, 14, 4, Color(0, 0, 0, a))
-		top_fx.draw_string(font, p.pos - Vector2(40, 0), p.text, HORIZONTAL_ALIGNMENT_CENTER, 80 if p.text.length() < 8 else 400, 14, Color(p.color, a))
+		var w := 80.0 if p.text.length() < 8 else 400.0
+		var at: Vector2 = p.pos - Vector2(w / 2, 0)
+		top_fx.draw_string_outline(font, at, p.text, HORIZONTAL_ALIGNMENT_CENTER, w, p.size, 4, Color(0, 0, 0, a * 0.8))
+		top_fx.draw_string(font, at, p.text, HORIZONTAL_ALIGNMENT_CENTER, w, p.size, Color(p.color, a))
 	if player and player.trait_data.has("bubble") and player.bubble_cd <= 0:
 		top_fx.draw_arc(player.global_position + Vector2(0, -14), 22, 0, TAU, 32, Color(0.6, 0.9, 1, 0.6), 2)
 
 func _draw_hud() -> void:
 	if player == null:
 		return
+	var vs0 := hud.size
+	# Low HP: soft red pulse at the screen edges.
+	if player.hp <= player.stats.max_hp * 0.3 and state == "wave":
+		var pulse: float = 0.5 + 0.5 * sin(Time.get_ticks_msec() / 1000.0 * TAU / 0.9)
+		for k in 6:
+			var m := 10.0 + k * 14.0
+			hud.draw_rect(Rect2(Vector2.ZERO, vs0).grow(-m), Color(0.9, 0.1, 0.15, (0.07 - k * 0.01) * (0.5 + pulse)), false, 14.0)
+	# Combo counter
+	if combo >= 5 and state == "wave":
+		var f2 := ThemeDB.fallback_font
+		var sz = 18 + min(combo, 60) / 4
+		hud.draw_string_outline(f2, Vector2(0, 74), "%d combo" % combo, HORIZONTAL_ALIGNMENT_CENTER, vs0.x, sz, 5, Color(0, 0, 0, 0.6))
+		hud.draw_string(f2, Vector2(0, 74), "%d combo" % combo, HORIZONTAL_ALIGNMENT_CENTER, vs0.x, sz, Color(1, 0.85, 0.5, clamp(combo_t, 0.0, 1.0)))
 	var font := ThemeDB.fallback_font
 	var vs := hud.size
 	# HP bar

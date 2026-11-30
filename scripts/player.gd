@@ -116,6 +116,7 @@ func take_damage(amount: float) -> void:
 		invuln = 0.5
 		game.popup(global_position, "bubble!", Color(0.6, 0.9, 1))
 		Audio.play("block", 0.0, 4.0)
+		game.paths.on_bubble_pop()
 		return
 	if randf() * 100.0 < min(stats.dodge, 60.0):
 		game.popup(global_position, "dodge", Color(0.7, 0.9, 1))
@@ -130,7 +131,7 @@ func take_damage(amount: float) -> void:
 	Audio.play("hurt", 0.05)
 	game.shake(6.0)
 	game.popup(global_position, "-%d" % dmg, Color(1, 0.3, 0.3))
-	if hp <= 0.0:
+	if hp <= 0.0 and not game.paths.try_revive():
 		died.emit()
 
 func heal(amount: float) -> void:
@@ -139,6 +140,8 @@ func heal(amount: float) -> void:
 func _draw() -> void:
 	# Dash trail (drawn in local space).
 	for a in afterimages:
-		draw_texture(sprite.texture, to_local(a[0]) + sprite.offset - sprite.texture.get_size() / 2, Color(0.6, 0.9, 1, a[1]))
+		var k: float = 0.8 + a[1] * 0.4  # older ghosts shrink a little
+		var sz: Vector2 = sprite.texture.get_size() * k
+		draw_texture_rect(sprite.texture, Rect2(to_local(a[0]) + sprite.offset * k - sz / 2, sz), false, Color(0.55, 0.85, 1, a[1] * 0.7))
 	# Pickup radius hint.
 	draw_arc(Vector2.ZERO, stats.pickup, 0, TAU, 48, Color(0.5, 0.9, 1, 0.08), 2.0)
