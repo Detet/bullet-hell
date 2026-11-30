@@ -225,8 +225,45 @@ def pickups_and_fx():
     save(Image.fromarray((np.dstack([rgb, a]) * 255).astype(np.uint8), "RGBA"), "glow.png")
 
 
+def decor():
+    # grass tuft: a few curved blades, origin at the bottom
+    img = Image.new("RGBA", (24, 20), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    for i in range(7):
+        x = 4 + i * 2.5
+        h = random.randint(9, 18)
+        lean = random.uniform(-4, 4)
+        c = (70 + random.randint(0, 50), 130 + random.randint(0, 50), 60 + random.randint(0, 20))
+        d.line([(x, 19), (x + lean * 0.5, 19 - h * 0.6), (x + lean, 19 - h)], fill=c, width=2)
+    save(img, "tuft.png")
+    for name, col in (("flower_a", (245, 225, 110)), ("flower_b", (235, 140, 200)), ("flower_c", (250, 250, 255))):
+        img = Image.new("RGBA", (16, 20), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+        d.line([(8, 19), (8, 8)], fill=(70, 130, 60), width=2)
+        for a in range(5):
+            ang = a / 5 * math.tau
+            cx, cy = 8 + math.cos(ang) * 3, 6 + math.sin(ang) * 3
+            d.ellipse([cx - 2.5, cy - 2.5, cx + 2.5, cy + 2.5], fill=col)
+        d.ellipse([6, 4, 10, 8], fill=(240, 170, 60))
+        save(img, name + ".png")
+    # leaf for falling-leaf particles
+    img = Image.new("RGBA", (12, 8), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.ellipse([0, 1, 11, 7], fill=(255, 255, 255))
+    d.line([(1, 4), (10, 4)], fill=(200, 200, 200))
+    save(img, "leaf.png")
+    # soft radial light (for PointLight2D)
+    s_ = 256
+    ys, xs = np.mgrid[0:s_, 0:s_]
+    r = np.sqrt((xs - s_ / 2 + 0.5) ** 2 + (ys - s_ / 2 + 0.5) ** 2) / (s_ / 2)
+    a = np.clip(1 - r, 0, 1) ** 2
+    arr = np.dstack([np.ones_like(r), np.ones_like(r), np.ones_like(r), a])
+    save(Image.fromarray((arr * 255).astype(np.uint8), "RGBA"), "light.png")
+
+
 ground()
 forest_floor()
+decor()
 character("knight", (160, 70, 60), (230, 190, 60), knight_extra)
 character("ranger", (70, 130, 70), (140, 90, 50), ranger_extra)
 character("mage", (90, 70, 170), (240, 200, 90), mage_extra)

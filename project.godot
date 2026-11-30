@@ -24,4 +24,7 @@ enabled=PackedStringArray("res://addons/BulletUpHell/plugin.cfg")
 
 [rendering]
 
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+
 environment/defaults/default_clear_color=Color(0.08, 0.14, 0.1, 1)

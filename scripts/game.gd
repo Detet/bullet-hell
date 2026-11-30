@@ -30,6 +30,10 @@ var splats: Array = []
 var telegraphs: Array = []     # {pos, t, type}
 var zones: Array = []
 var blob_colors := {}
+var glow_fx := Node2D.new()    # additive layer: shots, sparks
+var sway_mat := ShaderMaterial.new()
+var fadeables: Array = []      # tall sprites that go see-through when you walk behind them
+var player_light := PointLight2D.new()
 
 var state := "select"
 var wave := 0
@@ -57,7 +61,9 @@ func _ready() -> void:
 	add_child(muzzle)
 	_build_world()
 	_register_bullets()
+	_build_atmosphere()
 	add_child(ui)
+	ui.layer = 2
 	ui.process_mode = Node.PROCESS_MODE_ALWAYS
 	hud.set_anchors_preset(Control.PRESET_FULL_RECT)
 	hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -108,12 +114,19 @@ func _build_world() -> void:
 	ground_fx.draw.connect(_draw_ground_fx)
 	world.y_sort_enabled = true
 	add_child(world)
+	glow_fx.z_index = 45
+	var add_mat := CanvasItemMaterial.new()
+	add_mat.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+	glow_fx.material = add_mat
+	add_child(glow_fx)
+	glow_fx.draw.connect(_draw_glow_fx)
 	top_fx.z_index = 50
 	add_child(top_fx)
 	top_fx.draw.connect(_draw_top_fx)
 	camera.position_smoothing_enabled = true
 	camera.position_smoothing_speed = 7.0
 
+	sway_mat.shader = preload("res://assets/shaders/sway.gdshader")
 	# Tree wall around the arena: a thick, jittered band of trees.
 	var tree_tex := [preload("res://assets/tree.png"), preload("res://assets/pine.png")]
 	for row in 5:
@@ -143,6 +156,7 @@ func _build_world() -> void:
 			c.position = spots[i] + Vector2(130, 0).rotated(TAU * k / 3 + 0.5)
 			c.modulate = GameData.ZONES[types[i]].color.lightened(0.3)
 			world.add_child(c)
+		_light(spots[i], GameData.ZONES[types[i]].color, 2.2, 0.7)
 
 	# Scattered rocks and trees inside, kept away from zones and the start.
 	for i in 70:
@@ -157,6 +171,142 @@ func _build_world() -> void:
 		else:
 			_prop(tree_tex.pick_random(), p, 18.0, Vector2(0, -55))
 
+	# Grass tufts and flowers: pure decor, they sway in the wind.
+	var tuft := preload("res://assets/tuft.png")
+	var decor := [tuft, tuft, tuft, tuft, tuft, tuft, tuft,
+		preload("res://assets/flower_a.png"), preload("res://assets/flower_b.png"), preload("res://assets/flower_c.png")]
+	for i in 800:
+		var d := Sprite2D.new()
+		d.texture = decor.pick_random()
+		d.offset = Vector2(0, -d.texture.get_height() / 2.0)
+		# Clumps look more natural than an even spread.
+		var clump := Vector2(randf_range(80, ARENA.size.x - 80), randf_range(80, ARENA.size.y - 80)) if i % 6 == 0 else Vector2.ZERO
+		d.position = clump if clump != Vector2.ZERO else Vector2(randf_range(40, ARENA.size.x - 40), randf_range(40, ARENA.size.y - 40))
+		d.scale = Vector2.ONE * (randf_range(0.8, 1.3) if d.texture == tuft else randf_range(0.55, 0.75))
+		if d.texture != tuft:
+			d.self_modulate = Color(0.8, 0.8, 0.8)  # keep flowers quieter than pickups
+		d.material = sway_mat
+		d.modulate = Color(1, 1, 1).darkened(randf_range(0.0, 0.15))
+		world.add_child(d)
+
+func _light(pos: Vector2, color: Color, scale_: float, energy: float) -> PointLight2D:
+	var l := PointLight2D.new()
+	l.texture = preload("res://assets/light.png")
+	l.texture_scale = scale_
+	l.color = color
+	l.energy = energy
+	l.position = pos
+	add_child(l)
+	return l
+
+func _build_atmosphere() -> void:
+	# Warm late-afternoon tint; lights brighten zones and the player.
+	var cm := CanvasModulate.new()
+	cm.color = Color(0.9, 0.91, 0.86)
+	add_child(cm)
+	player_light.texture = preload("res://assets/light.png")
+	player_light.texture_scale = 2.6
+	player_light.color = Color(1, 0.92, 0.75)
+	player_light.energy = 0.55
+	add_child(player_light)
+
+	# Drifting cloud shadows over everything.
+	var clouds := Sprite2D.new()
+	var nt := NoiseTexture2D.new()
+	nt.seamless = true
+	nt.width = 512
+	nt.height = 512
+	nt.noise = FastNoiseLite.new()
+	nt.noise.frequency = 0.006
+	var cmat := ShaderMaterial.new()
+	cmat.shader = preload("res://assets/shaders/clouds.gdshader")
+	cmat.set_shader_parameter("noise", nt)
+	clouds.material = cmat
+	clouds.texture = PlaceholderTexture2D.new()
+	clouds.texture.size = ARENA.size + Vector2(1600, 1600)
+	clouds.centered = false
+	clouds.position = Vector2(-800, -800)
+	clouds.z_index = 40
+	add_child(clouds)
+
+	# Fireflies and falling leaves follow the camera so they always fill the view.
+	var ff := CPUParticles2D.new()
+	ff.texture = preload("res://assets/glow.png")
+	ff.amount = 45
+	ff.lifetime = 7.0
+	ff.preprocess = 7.0
+	ff.emission_shape = CPUParticles2D.EMISSION_SHAPE_RECTANGLE
+	ff.emission_rect_extents = Vector2(760, 460)
+	ff.gravity = Vector2.ZERO
+	ff.direction = Vector2(0, -1)
+	ff.spread = 180
+	ff.initial_velocity_min = 6
+	ff.initial_velocity_max = 22
+	ff.orbit_velocity_min = -0.02
+	ff.orbit_velocity_max = 0.02
+	ff.scale_amount_min = 0.25
+	ff.scale_amount_max = 0.6
+	var ramp := Gradient.new()
+	ramp.set_color(0, Color(1, 0.95, 0.5, 0))
+	ramp.set_color(1, Color(1, 0.95, 0.5, 0))
+	ramp.add_point(0.3, Color(1, 0.95, 0.55, 0.9))
+	ramp.add_point(0.5, Color(0.9, 1, 0.5, 0.3))
+	ramp.add_point(0.7, Color(1, 0.95, 0.55, 0.9))
+	ff.color_ramp = ramp
+	var fmat := CanvasItemMaterial.new()
+	fmat.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+	ff.material = fmat
+	ff.z_index = 44
+	camera.add_child(ff)
+	var leaves := CPUParticles2D.new()
+	leaves.texture = preload("res://assets/leaf.png")
+	leaves.amount = 18
+	leaves.lifetime = 9.0
+	leaves.preprocess = 9.0
+	leaves.emission_shape = CPUParticles2D.EMISSION_SHAPE_RECTANGLE
+	leaves.emission_rect_extents = Vector2(800, 40)
+	leaves.position = Vector2(-200, -460)
+	leaves.gravity = Vector2(14, 22)
+	leaves.initial_velocity_min = 10
+	leaves.initial_velocity_max = 30
+	leaves.angular_velocity_min = -90
+	leaves.angular_velocity_max = 90
+	leaves.angle_min = 0
+	leaves.angle_max = 360
+	leaves.scale_amount_min = 0.7
+	leaves.scale_amount_max = 1.2
+	var lr := Gradient.new()
+	lr.set_color(0, Color(0.85, 0.6, 0.25, 0.0))
+	lr.set_color(1, Color(0.6, 0.7, 0.25, 0.0))
+	lr.add_point(0.1, Color(0.9, 0.6, 0.25, 0.9))
+	lr.add_point(0.85, Color(0.65, 0.75, 0.3, 0.8))
+	leaves.color_ramp = lr
+	leaves.z_index = 46
+	camera.add_child(leaves)
+
+	# Screen-wide grade + vignette sits between the world and the UI.
+	var post_layer := CanvasLayer.new()
+	post_layer.layer = 1
+	var rect := ColorRect.new()
+	rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var pmat := ShaderMaterial.new()
+	pmat.shader = preload("res://assets/shaders/post.gdshader")
+	rect.material = pmat
+	post_layer.add_child(rect)
+	add_child(post_layer)
+
+## Trees and props in front of the player fade out so you never lose sight of yourself.
+func _update_fade() -> void:
+	if player == null:
+		return
+	var pp := player.global_position
+	for s in fadeables:
+		var dx: float = absf(s.global_position.x - pp.x)
+		var dy: float = s.global_position.y - pp.y
+		var behind := dx < 60 and dy > 0 and dy < 130
+		s.modulate.a = move_toward(s.modulate.a, 0.4 if behind else 1.0, 0.08)
+
 func _tree(tex: Texture2D, pos: Vector2, row: int) -> void:
 	var s := Sprite2D.new()
 	s.texture = tex
@@ -165,7 +315,10 @@ func _tree(tex: Texture2D, pos: Vector2, row: int) -> void:
 	var sc := randf_range(0.9, 1.3)
 	s.scale = Vector2(sc * (1 if randf() < 0.5 else -1), sc)
 	s.modulate = Color(1, 1, 1).darkened(0.1 + row * 0.1)
+	s.material = sway_mat
 	world.add_child(s)
+	if row == 0:
+		fadeables.append(s)
 
 func _prop(tex: Texture2D, pos: Vector2, radius: float, off: Vector2) -> void:
 	var body := StaticBody2D.new()
@@ -183,8 +336,11 @@ func _prop(tex: Texture2D, pos: Vector2, radius: float, off: Vector2) -> void:
 	var s := Sprite2D.new()
 	s.texture = tex
 	s.offset = off
+	if tex.get_height() > 80:
+		s.material = sway_mat
 	body.add_child(s)
 	world.add_child(body)
+	fadeables.append(s)
 
 func _register_bullets() -> void:
 	var node := BulletPropsNode.new()
@@ -271,6 +427,9 @@ func _physics_process(delta: float) -> void:
 	shake_amt = max(0.0, shake_amt - delta * 30)
 	camera.offset = Vector2(randf_range(-1, 1), randf_range(-1, 1)) * shake_amt
 	_update_fx(delta)
+	_update_fade()
+	if player:
+		player_light.global_position = player.global_position + Vector2(0, -10)
 	if state != "wave" or get_tree().paused:
 		return
 	wave_time += delta
@@ -730,6 +889,7 @@ func _update_fx(delta: float) -> void:
 		s.a = max(0.0, s.a - delta * 0.01)
 	ground_fx.queue_redraw()
 	top_fx.queue_redraw()
+	glow_fx.queue_redraw()
 	hud.queue_redraw()
 
 func _draw_ground_fx() -> void:
@@ -761,11 +921,16 @@ func _draw_ground_fx() -> void:
 		ground_fx.draw_texture_rect(shadow, Rect2(p.pos - Vector2(8, 3), Vector2(16, 6)), false)
 		ground_fx.draw_texture(shard, p.pos - Vector2(7, 17 + p.z + sin(t * 4 + p.pos.x) * 2))
 
-func _draw_top_fx() -> void:
+func _draw_glow_fx() -> void:
 	var glow := preload("res://assets/glow.png")
 	for p in projectiles:
-		top_fx.draw_texture_rect(glow, Rect2(p.pos - Vector2(9, 9), Vector2(18, 18)), false, p.color)
-		top_fx.draw_line(p.pos, p.pos - p.vel * 0.02, Color(p.color, 0.5), 3)
+		glow_fx.draw_line(p.pos, p.pos - p.vel * 0.03, Color(p.color, 0.35), 4)
+		glow_fx.draw_texture_rect(glow, Rect2(p.pos - Vector2(12, 12), Vector2(24, 24)), false, p.color)
+	for p in particles:
+		var sz: float = p.size * 2.5
+		glow_fx.draw_texture_rect(glow, Rect2(p.pos - Vector2.ONE * sz / 2, Vector2.ONE * sz), false, Color(p.color, p.t * 1.6))
+
+func _draw_top_fx() -> void:
 	var shadow := preload("res://assets/shadow.png")
 	for g in grenades:
 		var ground: Vector2 = g.from.lerp(g.to, g.t)
@@ -778,8 +943,6 @@ func _draw_top_fx() -> void:
 		top_fx.draw_arc(Vector2.ZERO, r.r, 0, TAU, 48, Color(r.color, r.t), 6 * r.t + 1)
 		top_fx.draw_circle(Vector2.ZERO, r.r, Color(r.color, r.t * 0.15))
 		top_fx.draw_set_transform(Vector2.ZERO)
-	for p in particles:
-		top_fx.draw_rect(Rect2(p.pos - Vector2.ONE * p.size / 2, Vector2.ONE * p.size), Color(p.color, p.t * 2))
 	var font := ThemeDB.fallback_font
 	for p in popups:
 		var a: float = min(1.0, p.t / p.max * 2.0)
