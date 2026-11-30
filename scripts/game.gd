@@ -47,6 +47,7 @@ var pending_levels := 0
 var kills := 0
 var trait_id := ""
 var paths: Node          # race, affinity, path unlocks (scripts/paths.gd)
+var view3d: Node3D       # 3D renderer (scripts/view3d.gd); run with -- --2d for the old 2D look
 var path_offered := false
 var shake_amt := 0.0
 var shop_offers: Array = []
@@ -85,6 +86,12 @@ func _ready() -> void:
 		var img: Image = load(GameData.ENEMIES[id].texture).get_image()
 		blob_colors[id] = img.get_pixel(img.get_width() / 2, img.get_height() / 2 + 2)
 	_load_settings()
+	if not "--2d" in OS.get_cmdline_user_args():
+		view3d = preload("res://scripts/view3d.gd").new()
+		view3d.game = self
+		add_child(view3d)
+		visible = false            # the 2D world still runs, it just isn't drawn
+		Spawning.visible = false
 	if quick_start:
 		quick_start = false
 		_menu_character()
@@ -1318,6 +1325,8 @@ func _draw_hud() -> void:
 		if z.done:
 			continue
 		var rel: Vector2 = (z.pos - player.global_position)
+		if view3d:  # where the zone lands on screen through the 3D camera
+			rel = view3d.cam.unproject_position(view3d.v3(z.pos)) - center
 		if absf(rel.x) < vs.x / 2 - 40 and absf(rel.y) < vs.y / 2 - 40:
 			continue
 		var dir := rel.normalized()
