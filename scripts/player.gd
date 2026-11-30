@@ -116,6 +116,7 @@ func take_damage(amount: float) -> void:
 		invuln = 0.5
 		game.popup(global_position, "bubble!", Color(0.6, 0.9, 1))
 		Audio.play("block", 0.0, 4.0)
+		game.paths.on_bubble_pop()
 		return
 	if randf() * 100.0 < min(stats.dodge, 60.0):
 		game.popup(global_position, "dodge", Color(0.7, 0.9, 1))
@@ -130,7 +131,7 @@ func take_damage(amount: float) -> void:
 	Audio.play("hurt", 0.05)
 	game.shake(6.0)
 	game.popup(global_position, "-%d" % dmg, Color(1, 0.3, 0.3))
-	if hp <= 0.0:
+	if hp <= 0.0 and not game.paths.try_revive():
 		died.emit()
 
 func heal(amount: float) -> void:

@@ -46,6 +46,8 @@ var level := 1
 var pending_levels := 0
 var kills := 0
 var trait_id := ""
+var paths: Node          # race, affinity, path unlocks (scripts/paths.gd)
+var path_offered := false
 var shake_amt := 0.0
 var shop_offers: Array = []
 var items_owned: Array = []
@@ -418,10 +420,13 @@ func _start_run(char_id: String) -> void:
 	player.add_child(camera)
 	camera.make_current()
 	add_weapon(GameData.CHARACTERS[char_id].weapon, 1)
+	paths = preload("res://scripts/paths.gd").new()
+	paths.game = self
+	add_child(paths)
 
 func _apply_trait(id: String) -> void:
 	trait_id = id
-	player.trait_data = GameData.TRAITS[id]
+	player.trait_data = GameData.TRAITS[id].duplicate()  # paths may change it
 	player.add_stats(GameData.TRAITS[id].stats)
 	player.hp = player.stats.max_hp
 	_next_wave()
@@ -431,6 +436,8 @@ func _next_wave() -> void:
 	wave_len = min(60.0, 25.0 + wave * 5.0)
 	wave_time = 0.0
 	player.hp = player.stats.max_hp
+	paths.new_wave()
+	path_offered = false
 	for z in zones:
 		z.done = false
 		z.progress = 0.0
@@ -458,6 +465,9 @@ func _after_wave_menus() -> void:
 	if pending_levels > 0:
 		pending_levels -= 1
 		_menu_level_up()
+	elif not path_offered and not paths.ready_list().is_empty():
+		path_offered = true
+		_menu_path()
 	else:
 		_roll_shop()
 		_menu_shop()
@@ -489,6 +499,7 @@ func _physics_process(delta: float) -> void:
 	_contact_damage()
 	_update_combo(delta)
 	_update_heartbeat(delta)
+	paths.update(delta)
 	enemies = enemies.filter(func(e): return is_instance_valid(e) and not e.dead)
 	if player.trait_data.has("bubble"):
 		player.bubble_cd -= delta
@@ -554,11 +565,14 @@ func enemy_shoot(pos: Vector2, pattern: String, angle: float) -> void:
 
 func _roll_crit(dmg: float) -> Array:
 	var crit: bool = randf() * 100.0 < player.stats.crit
-	return [dmg * (2.0 if crit else 1.0), crit]
+	var mult := 3.0 if paths and paths.has("deadeye") else 2.0
+	return [dmg * (mult if crit else 1.0), crit]
 
 func _hit(e: Node2D, dmg: float, cls: String, dir: Vector2, kb: float) -> bool:
 	var r := _roll_crit(dmg)
 	var landed: bool = e.take_hit(r[0], cls, dir, kb, r[1])
+	if landed:
+		paths.on_hit(e, r[0], r[1])
 	if not landed and not e.dead:
 		Audio.play("block")
 	if landed:
@@ -577,7 +591,7 @@ func melee_hit(pos: Vector2, dir: Vector2, reach: float, arc: float, dmg: float,
 			_hit(e, dmg, data["class"], to.normalized(), data.knockback)
 
 func spawn_projectile(pos: Vector2, vel: Vector2, dmg: float, data: Dictionary, reach: float) -> void:
-	projectiles.append({"pos": pos, "vel": vel, "dmg": dmg, "cls": data["class"], "pierce": data.get("pierce", 0),
+	projectiles.append({"pos": pos, "vel": vel, "dmg": dmg, "cls": data["class"], "pierce": data.get("pierce", 0) + (1 if paths.has("deadeye") else 0),
 		"life": reach / vel.length(), "kb": data.knockback, "burn": data.get("burn", 0.0), "color": data.color, "hit": {}})
 
 func _update_projectiles(delta: float) -> void:
@@ -632,7 +646,10 @@ func explosion(pos: Vector2, radius: float, dmg: float, from_enemy: bool) -> voi
 		if is_instance_valid(e) and not e.dead and e.global_position.distance_to(pos) < radius:
 			e.take_hit(dmg * 3.0, "elemental", (e.global_position - pos).normalized(), 400)
 
-func cast_ability(p: Node2D, ab: Dictionary) -> void:
+func cast_ability(p: Node2D, ab: Dictionary, echo := false) -> void:
+	if state != "wave":
+		return
+	paths.on_ability(ab, echo)
 	var dmg: float = ab.damage + p.stats.get(ab.scale, 0.0) * 2.0
 	dmg *= 1.0 + p.stats.damage / 100.0
 	Audio.play({"Shockwave": "shockwave", "Frost Nova": "frost", "Volley": "volley"}[ab.name], 0.05)
@@ -656,6 +673,8 @@ func _contact_damage() -> void:
 	for e in enemies:
 		if is_instance_valid(e) and not e.dead and e.z < 20 and e.d.contact > 0:
 			if e.global_position.distance_to(player.global_position) < e.d.radius + player.HITBOX:
+				if player.invuln <= 0:
+					paths.on_touched(e)
 				player.take_damage(e.d.contact + floor(wave / 3.0))
 
 func _on_bullet_hit(body: Node, _i: int, _b: Dictionary, _l: int, _a: Area2D) -> void:
@@ -664,6 +683,7 @@ func _on_bullet_hit(body: Node, _i: int, _b: Dictionary, _l: int, _a: Area2D) ->
 
 func on_enemy_killed(e: Node2D) -> void:
 	kills += 1
+	paths.on_kill(e)
 	combo += 1
 	combo_t = 2.5
 	if combo % 25 == 0:  # streak reward
@@ -716,7 +736,8 @@ func _collect(p: Dictionary) -> void:
 			shard_streak = shard_streak + 1 if Time.get_ticks_msec() - last_shard_ms < 400 else 0
 			last_shard_ms = Time.get_ticks_msec()
 			Audio.play("shard", 0.0, 0.0, shard_streak)
-		xp += p.value * (1.0 + player.trait_data.get("scholar", 0.0))
+		paths.on_collect_shard()
+		xp += p.value * (1.0 + player.trait_data.get("scholar", 0.0) + paths.xp_bonus())
 		while xp >= xp_needed():
 			xp -= xp_needed()
 			level += 1
@@ -878,7 +899,29 @@ func _menu_character() -> void:
 	var box := _make_menu("Choose your hero", "Arrows + Enter, or click")
 	for id in GameData.CHARACTERS:
 		var c: Dictionary = GameData.CHARACTERS[id]
-		_button(box, "%s\n%s" % [c.name, c.desc], func(): _start_run(id); _menu_trait())
+		_button(box, "%s\n%s" % [c.name, c.desc], func(): _start_run(id); _menu_race())
+
+func _menu_race() -> void:
+	var box := _make_menu("Choose your race", "Some paths only open for one race")
+	for id in GameData.RACES:
+		var r: Dictionary = GameData.RACES[id]
+		_button(box, "%s\n%s" % [r.name, r.desc], func(): paths.set_race(id); _menu_affinity())
+
+func _menu_affinity() -> void:
+	var box := _make_menu("Choose an affinity", "Your element. It adds an effect to your hits")
+	for id in GameData.AFFINITIES:
+		var a: Dictionary = GameData.AFFINITIES[id]
+		_button(box, "%s\n%s" % [a.name, a.desc], func(): paths.set_affinity(id); _menu_trait())
+
+## A path opens when your stats (and race / affinity / trait / hero) match.
+func _menu_path() -> void:
+	var box := _make_menu("A path opens!", "Your build unlocked something. Pick one (%d/%d paths)" % [paths.owned.size() + 1, GameData.MAX_PATHS])
+	var ids: Array = paths.ready_list()
+	ids.shuffle()
+	for id in ids.slice(0, 3):
+		var p: Dictionary = GameData.PATHS[id]
+		_button(box, "%s\n%s" % [p.name, p.desc], func(): paths.unlock(id); _after_wave_menus())
+	_button(box, "Skip for now", _after_wave_menus)
 
 func _menu_trait() -> void:
 	var box := _make_menu("Choose a trait", "Every trait has an upside and a downside")
@@ -890,13 +933,13 @@ func _menu_level_up() -> void:
 	var box := _make_menu("Level up!", "Pick one")
 	var picks := GameData.LEVEL_UPS.duplicate()
 	picks.shuffle()
-	for i in 4:
+	for i in (5 if paths.race == "human" else 4):
 		var up: Dictionary = picks[i]
 		var k: String = up.keys()[0]
 		_button(box, "+%s %s" % [str(up[k]), GameData.STAT_NAMES[k]], func(): player.add_stats(up); _after_wave_menus())
 
 func _menu_shop() -> void:
-	var box := _make_menu("Shop  -  wave %d done" % wave, "Money: %d$     Weapons %d/%d (buy a copy to merge)" % [money, player.weapons.size(), GameData.MAX_WEAPONS])
+	var box := _make_menu("Shop  -  wave %d done" % wave, "Money: %d$     Weapons %d/%d (buy a copy to merge)" % [money, player.weapons.size(), GameData.MAX_WEAPONS] + _paths_line())
 	for i in shop_offers.size():
 		var o: Dictionary = shop_offers[i]
 		var label := ""
@@ -913,6 +956,15 @@ func _menu_shop() -> void:
 	var reroll := 2 + wave
 	_button(box, "Reroll  -  %d$" % reroll, func(): if money >= reroll: money -= reroll; _roll_shop(); _menu_shop(), money >= reroll)
 	_button(box, "Start wave %d  >" % (wave + 1), _next_wave)
+
+func _paths_line() -> String:
+	var s := ""
+	if not paths.owned.is_empty():
+		s += "\nYour paths: " + ", ".join(paths.owned.map(func(id): return GameData.PATHS[id].name))
+	var h: String = paths.hints(2)
+	if h != "" and paths.owned.size() < GameData.MAX_PATHS:
+		s += "\nCloser to: " + h
+	return s
 
 func _on_player_died() -> void:
 	state = "dead"
@@ -1050,6 +1102,8 @@ func _draw_ground_fx() -> void:
 
 func _draw_glow_fx() -> void:
 	var glow := preload("res://assets/glow.png")
+	if paths:
+		paths.draw_glow(glow_fx)
 	for p in projectiles:
 		glow_fx.draw_line(p.pos, p.pos - p.vel * 0.03, Color(p.color, 0.35), 4)
 		glow_fx.draw_texture_rect(glow, Rect2(p.pos - Vector2(12, 12), Vector2(24, 24)), false, p.color)

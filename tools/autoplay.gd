@@ -12,6 +12,7 @@ var shot_n := 0
 var end_at := 70.0
 var char_id := "knight"
 var dir := Vector2.RIGHT
+var unlock: Array = []        # --unlock=blademaster,moonbow forces paths on (skips gates)
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -19,19 +20,24 @@ func _ready() -> void:
 		if a.begins_with("--shots="): shot_dir = a.substr(8)
 		if a.begins_with("--char="): char_id = a.substr(7)
 		if a.begins_with("--time="): end_at = float(a.substr(7))
+		if a.begins_with("--unlock="): unlock = Array(a.substr(9).split(","))
 
 func _process(delta: float) -> void:
 	t += delta
 	if game.menu and t > 0.5:
 		_press_menu()
 	if game.state == "wave" and game.player:
+		for id in unlock:
+			game.paths.unlock(id)
+		unlock.clear()
 		_steer()
 	if shot_dir != "" and t >= next_shot:
 		next_shot += shot_every
 		shot_n += 1
 		get_viewport().get_texture().get_image().save_png("%s/shot_%02d.png" % [shot_dir, shot_n])
 	if t >= end_at:
-		print("AUTOPLAY wave=%d level=%d kills=%d money=%d hp=%.1f state=%s" % [game.wave, game.level, game.kills, game.money, game.player.hp if game.player else 0.0, game.state])
+		print("AUTOPLAY wave=%d level=%d kills=%d money=%d hp=%.1f state=%s race=%s aff=%s paths=%s" % [game.wave, game.level, game.kills, game.money, game.player.hp if game.player else 0.0, game.state,
+			game.paths.race if game.paths else "", game.paths.affinity if game.paths else "", game.paths.owned if game.paths else []])
 		get_tree().quit()
 
 func _press_menu() -> void:
@@ -44,6 +50,8 @@ func _press_menu() -> void:
 	if game.player == null:
 		for b in buttons:
 			if b.text.to_lower().begins_with(char_id): pick = b
+	elif game.state == "select":
+		pick = buttons.pick_random()  # random race / affinity / trait for coverage
 	elif game.state == "between" and buttons.size() > 2:
 		pick = buttons[0] if game.money > 30 else buttons[-1]
 	t += 0.0

@@ -8,13 +8,16 @@ Godot 4.5 game. Survive waves of blobs in a forest arena, with weapons that fire
 - Weapons and your ability fire automatically.
 - Stand inside a colored circle to capture it. Blobs rush in while you capture. You get a bonus when it's done.
 - Kills give money right away. Pick up blue shards for XP.
-- After each wave: level-up picks, then the shop. Buying a second copy of a weapon at the same tier merges them into the next tier.
+- Start: pick a hero, a race, an affinity (fire, frost, nature, storm) and a trait.
+- Paths: when your stats reach a path's needs (some also need a race, affinity, trait or hero), it opens after a wave. Pick up to 3 per run. The shop shows which paths you are closest to.
+- After each wave: level-up picks, then a path (if one opened), then the shop. Buying a second copy of a weapon at the same tier merges them into the next tier.
 
 ## Where to change things
 - `scripts/data.gd`: all characters, traits, weapons, enemies, items, zones and numbers.
+- `scripts/paths.gd`: what each race, affinity and path does. Add a path: data in `PATHS` + a branch here.
 - `scripts/game.gd`: waves, zones, shop, menus, effects, HUD.
 - `scripts/player.gd`, `scripts/enemy.gd`, `scripts/weapon.gd`: behavior.
 - `tools/make_textures.py`: makes every texture in `assets/` (`python tools/make_textures.py`).
-- `tools/autoplay.gd`: test bot: `godot --path . -- --autoplay --shots=/some/dir --time=60`
+- `tools/autoplay.gd`: test bot: `godot --path . -- --autoplay --shots=/some/dir --time=60` (add `--unlock=moonbow,phoenix` to force paths on)
 
 Enemy bullets use the [BulletUpHell](https://github.com/Dark-Peace/BulletUpHell) plugin (MIT, in `addons/`).

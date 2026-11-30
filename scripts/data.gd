@@ -138,6 +138,75 @@ const TRAITS := {
 		"stats": {"max_hp": 8, "armor": 2, "speed": -12}},
 }
 
+# ---------------------------------------------------------------- races
+## Pick after the hero. tint colours the hero sprite.
+const RACES := {
+	"human": {"name": "Human", "desc": "+15% XP, 5 level-up choices instead of 4\n-2 Max HP",
+		"stats": {"max_hp": -2}, "scholar": 0.15, "tint": Color(1, 1, 1)},
+	"elf": {"name": "Elf", "desc": "+12% Speed, +40 Range, +5% Dodge\n-4 Max HP, -1 Armor",
+		"stats": {"speed": 12, "range": 40, "dodge": 5, "max_hp": -4, "armor": -1}, "tint": Color(0.9, 1, 0.92)},
+	"dwarf": {"name": "Dwarf", "desc": "+3 Armor, +2 Melee, +5 Max HP\n-10% Speed, -30 Range",
+		"stats": {"armor": 3, "melee": 2, "max_hp": 5, "speed": -10, "range": -30}, "tint": Color(1, 0.9, 0.82)},
+	"mossling": {"name": "Mossling", "desc": "Forest folk. +1.5 HP Regen, +60 Pickup\n-10% Damage",
+		"stats": {"hp_regen": 1.5, "pickup": 60, "damage": -10}, "tint": Color(0.8, 1, 0.75)},
+	"emberkin": {"name": "Emberkin", "desc": "+2 Elemental, +8% Attack Speed\n-2 Armor",
+		"stats": {"elemental": 2, "attack_speed": 8, "armor": -2}, "tint": Color(1, 0.85, 0.75)},
+}
+
+# ---------------------------------------------------------------- affinities
+## Pick after the race. Adds an effect to every hit (handled in scripts/paths.gd).
+const AFFINITIES := {
+	"fire": {"name": "Fire", "color": Color(1, 0.55, 0.2), "desc": "20% of hits set blobs on fire\n-1 Armor",
+		"stats": {"armor": -1}},
+	"frost": {"name": "Frost", "color": Color(0.55, 0.85, 1), "desc": "25% of hits chill blobs (slow)\n-8% Attack Speed",
+		"stats": {"attack_speed": -8}},
+	"nature": {"name": "Nature", "color": Color(0.5, 1, 0.45), "desc": "+0.5 HP Regen, 10% of kills heal 1\n-5% Speed",
+		"stats": {"hp_regen": 0.5, "speed": -5}},
+	"storm": {"name": "Storm", "color": Color(0.85, 0.8, 1), "desc": "+5% Crit, crits zap 2 nearby blobs\n-2 Max HP",
+		"stats": {"crit": 5, "max_hp": -2}},
+}
+
+# ---------------------------------------------------------------- paths
+## Unlocks you earn by how you build. "need" = stat minimums. "race",
+## "affinity", "trait", "hero" must also match when set. After a wave, any
+## path you meet is offered (pick 1). Max MAX_PATHS per run.
+## Effects are coded in scripts/paths.gd under the same id.
+const MAX_PATHS := 3
+const PATHS := {
+	"blademaster": {"name": "Blademaster", "desc": "Whirlwind: spin and cut all blobs near you every 4 s",
+		"need": {"melee": 10}},
+	"deadeye": {"name": "Deadeye", "desc": "Shots pierce 1 more blob, crits do x3",
+		"need": {"ranged": 8, "crit": 20}},
+	"archmage": {"name": "Archmage", "desc": "+35% Ability Haste, your ability casts twice",
+		"need": {"elemental": 8, "ability_haste": 30}},
+	"pyromancer": {"name": "Pyromancer", "desc": "Burning blobs explode when they die",
+		"need": {"elemental": 6}, "affinity": "fire"},
+	"frost_warden": {"name": "Frost Warden", "desc": "Cold aura: blobs near you are always slowed",
+		"need": {"armor": 5}, "affinity": "frost"},
+	"grove_keeper": {"name": "Grove Keeper", "desc": "Every 6 s: heal 2 and push blobs away",
+		"need": {"hp_regen": 3}, "affinity": "nature"},
+	"stormcaller": {"name": "Stormcaller", "desc": "Every 3 s lightning hits the 3 closest blobs",
+		"need": {"attack_speed": 20}, "affinity": "storm"},
+	"bulwark": {"name": "Bulwark", "desc": "Dashing into blobs slams them (damage from Armor)",
+		"need": {"armor": 8}, "trait": "tank"},
+	"bubble_weaver": {"name": "Bubble Weaver", "desc": "Bubble recharges in 4 s and bursts, hurting blobs",
+		"need": {"elemental": 4}, "trait": "bubble"},
+	"wind_runner": {"name": "Wind Runner", "desc": "Your dash leaves a cutting wind trail",
+		"need": {"dodge": 12}, "trait": "sprinter"},
+	"stoneheart": {"name": "Stoneheart", "desc": "+4 Armor, blobs that touch you get hurt",
+		"need": {"max_hp": 28}, "race": "dwarf"},
+	"moonbow": {"name": "Moonbow", "desc": "Every 5 s fire 8 moon arrows that pierce all",
+		"need": {"range": 100}, "race": "elf"},
+	"sporecaller": {"name": "Sporecaller", "desc": "Each XP shard heals 0.25 HP",
+		"need": {"pickup": 180}, "race": "mossling"},
+	"polymath": {"name": "Polymath", "desc": "+25% Damage",
+		"need": {"melee": 4, "ranged": 4, "elemental": 4}, "race": "human"},
+	"phoenix": {"name": "Phoenix", "desc": "Once per wave, rise from death with half HP in a fire blast",
+		"need": {"elemental": 5}, "race": "emberkin", "affinity": "fire"},
+	"juggernaut": {"name": "Juggernaut", "desc": "Shockwave also stuns blobs for 1 s",
+		"need": {"armor": 6, "melee": 6}, "hero": "knight"},
+}
+
 # ---------------------------------------------------------------- items
 ## Shop items: permanent stat changes, often with a downside.
 const ITEMS := {
