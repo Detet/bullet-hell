@@ -132,7 +132,7 @@ const SPAWN_TABLE := [
 	{"enemy": "shell", "from": 3, "weight": 3},
 	{"enemy": "big_blob", "from": 4, "weight": 2},
 	{"enemy": "dart", "from": 2, "weight": 3},
-	{"enemy": "mender", "from": 3, "weight": 2},
+	{"enemy": "mender", "from": 2, "weight": 2},
 ]
 ## From this wave, a few blobs spawn as golden elites: x4 HP and x4 loot.
 const ELITE_FROM := 3
@@ -265,3 +265,57 @@ const ZONES := {
 }
 
 const ARENA_SIZE := Vector2(3200, 3200)
+
+# ---------------------------------------------------------------- essences
+## Each elemental drops essence of its element. Spend it at the altar between
+## waves: learn element skills (auto-cast), fuse two elements, or imbue a weapon.
+## Effects are in scripts/essence.gd.
+const ELEMENTS := {
+	"fire": {"name": "Fire", "color": Color(1, 0.5, 0.2)},
+	"water": {"name": "Water", "color": Color(0.35, 0.7, 1)},
+	"air": {"name": "Air", "color": Color(0.85, 0.9, 1)},
+	"earth": {"name": "Earth", "color": Color(0.65, 0.85, 0.35)},
+}
+## A list = picks one at random (Mosslings are damp earth).
+const ENEMY_ELEMENT := {"blob": ["earth", "water"], "shell": "earth", "boomer": "fire", "dart": "fire",
+	"big_blob": "water", "mender": "water", "spitter": "air", "jumper": "air"}
+const ESSENCE_DROP := 0.6     # chance a normal kill drops 1 essence (elites drop 5)
+const IMBUE_COST := 10        # x rank, max rank 3
+const SKILL_MAX_RANK := 3
+## kind: nova (around you), zap (chain to nearest), rain (blasts on random foes).
+## cost: essences per rank (x rank). Fusions need both base skills first.
+const SKILLS := {
+	"ember_burst": {"name": "Ember Burst", "els": ["fire"], "cost": 12, "kind": "nova", "every": 5.0,
+		"radius": 110, "dmg": 6, "burn": 3, "desc": "Fire bursts out around you"},
+	"tide_ring": {"name": "Tide Ring", "els": ["water"], "cost": 12, "kind": "nova", "every": 7.0,
+		"radius": 150, "dmg": 3, "slow": 0.5, "kb": 350, "heal": 1, "desc": "A wave pushes foes back and heals you"},
+	"gale_bolts": {"name": "Gale Bolts", "els": ["air"], "cost": 12, "kind": "zap", "every": 3.0,
+		"radius": 260, "count": 3, "dmg": 5, "desc": "Wind bolts hit the 3 nearest foes"},
+	"quake": {"name": "Quake", "els": ["earth"], "cost": 12, "kind": "nova", "every": 8.0,
+		"radius": 140, "dmg": 5, "daze": 0.8, "kb": 120, "desc": "The ground shakes and stuns foes"},
+	"steam_geyser": {"name": "Steam Geyser", "els": ["fire", "water"], "cost": 15, "kind": "rain", "every": 6.0,
+		"radius": 70, "count": 3, "dmg": 8, "burn": 2, "slow": 0.4, "desc": "Hot steam bursts under 3 foes"},
+	"wildfire": {"name": "Wildfire", "els": ["fire", "air"], "cost": 15, "kind": "zap", "every": 4.0,
+		"radius": 300, "count": 5, "dmg": 5, "burn": 3, "desc": "Burning wind hits 5 foes"},
+	"magma_rift": {"name": "Magma Rift", "els": ["fire", "earth"], "cost": 15, "kind": "nova", "every": 9.0,
+		"radius": 170, "dmg": 12, "burn": 4, "kb": 200, "desc": "The earth cracks open with lava"},
+	"storm_squall": {"name": "Storm Squall", "els": ["water", "air"], "cost": 15, "kind": "rain", "every": 5.0,
+		"radius": 55, "count": 5, "dmg": 5, "slow": 0.5, "desc": "Cold rain bursts on 5 foes"},
+	"mire_grasp": {"name": "Mire Grasp", "els": ["water", "earth"], "cost": 15, "kind": "nova", "every": 7.0,
+		"radius": 180, "dmg": 4, "slow": 0.7, "daze": 0.5, "heal": 1, "desc": "Mud grabs foes around you, heals you"},
+	"sandstorm": {"name": "Sandstorm", "els": ["air", "earth"], "cost": 15, "kind": "zap", "every": 4.0,
+		"radius": 220, "count": 4, "dmg": 6, "daze": 0.5, "desc": "Sand blasts 4 foes and stuns them"},
+}
+const IMBUE_DESC := {"fire": "hits burn", "water": "hits slow, some heal", "air": "hits chain to a foe", "earth": "hits crush (+dmg, push)"}
+
+# ---------------------------------------------------------------- gear drops
+## Elementals sometimes drop gear: a weapon (goes to your pack) or a charm (works at once).
+const GEAR_DROP := 0.012      # per normal kill, + 0.1% per wave; elites use ELITE_GEAR_DROP
+const ELITE_GEAR_DROP := 0.35
+const RARITIES := [
+	{"name": "Plain", "weight": 60.0, "mult": 1.0},
+	{"name": "Fine", "weight": 28.0, "mult": 1.5},
+	{"name": "Rare", "weight": 10.0, "mult": 2.0},
+	{"name": "Mythic", "weight": 2.0, "mult": 3.0},
+]
+const PACK_SIZE := 3

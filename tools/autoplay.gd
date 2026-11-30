@@ -68,6 +68,9 @@ func _process(delta: float) -> void:
 			game.paths.race if game.paths else "", game.paths.affinity if game.paths else "", game.paths.owned if game.paths else []])
 		if game.paths:
 			print("PHOENIX_USED=%s" % game.paths.phoenix_used)
+		if game.essence:
+			print("ESSENCE ess=%s skills=%s pack=%s found=%s imbues=%s" % [game.essence.ess, game.essence.skills, game.essence.pack.size(), game.essence.found,
+				game.player.weapons.map(func(w): return "%s:%s%d" % [w.data.name, w.data.get("imbue", "-"), w.data.get("imbue_rank", 0)])])
 		if game.player:
 			var st: Dictionary = game.player.stats
 			print("STATS " + ", ".join(["melee", "ranged", "elemental", "armor", "crit", "attack_speed", "range", "hp_regen", "max_hp", "dodge", "pickup"].map(func(k): return "%s=%s" % [k, snapped(st[k], 0.1)])))
@@ -85,8 +88,16 @@ func _press_menu() -> void:
 			if b.text.to_lower().begins_with(char_id): pick = b
 	elif game.state == "select":
 		pick = buttons.pick_random()  # random race / affinity / trait for coverage
-	elif game.state == "between" and buttons.size() > 2:
-		pick = buttons[0] if game.money > 30 else buttons[-1]
+	elif game.state == "between":
+		# Altar: buy/equip/imbue what we can, then start the wave.
+		var useful: Array = buttons.filter(func(b): return not b.text.begins_with("Back") and not b.text.begins_with("Start") \
+			and not b.text.begins_with("Imbue a") and not b.text.begins_with("Salvage") and not b.text.begins_with("Open"))
+		if not useful.is_empty():
+			pick = useful[0]
+		elif buttons.any(func(b): return b.text.begins_with("Imbue a")) and game.essence.ess.values().max() >= 10 and randf() < 0.5:
+			pick = buttons.filter(func(b): return b.text.begins_with("Imbue a"))[0]
+		else:
+			pick = buttons[-1]
 	t += 0.0
 	pick.emit_signal("pressed")
 

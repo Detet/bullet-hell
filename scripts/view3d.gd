@@ -683,10 +683,17 @@ func _update_things() -> void:
 	i = 0
 	var t := Time.get_ticks_msec() / 1000.0
 	for p in game.pickups:
-		var col := Color(0.4, 1.3, 1.6) if p.kind == "xp" else Color(1.6, 1.3, 0.3)
+		var col := Color(0.4, 1.3, 1.6)
+		var sc := 1.0
+		if p.kind == "ess":
+			col = GameData.ELEMENTS[p.el].color * 1.6
+			sc = 0.75
+		elif p.kind == "gear":
+			col = GameData.TIER_COLORS[p.gear.rarity] * 2.0
+			sc = 2.2
 		var pos := v3(p.pos, 0.25 + p.z * S + sin(t * 3 + p.pos.x) * 0.06)
 		if i < mm.pickups.instance_count:
-			mm.pickups.set_instance_transform(i, Transform3D(Basis(Vector3.UP, t * 2 + p.pos.y).scaled(Vector3(0.1, 0.16, 0.1)), pos))
+			mm.pickups.set_instance_transform(i, Transform3D(Basis(Vector3.UP, t * 2 + p.pos.y).scaled(Vector3(0.1, 0.16, 0.1) * sc), pos))
 			mm.pickups.set_instance_color(i, col)
 			i += 1
 	mm.pickups.visible_instance_count = i
@@ -721,6 +728,11 @@ func _update_fx() -> void:
 		any = true
 		_ring(r.pos, r.r, 6.0 * r.t + 2.0, Color(r.color, r.t), 0.06)
 		_ring(r.pos, r.r * 0.5, r.r * 0.5, Color(r.color, r.t * 0.12), 0.05)
+	for p in game.pickups:
+		if p.kind == "gear":   # loot glows with a pulsing ring in its rarity color
+			any = true
+			var pulse: float = sin(Time.get_ticks_msec() / 250.0) * 4.0
+			_ring(p.pos, 20.0 + pulse, 3.0, Color(GameData.TIER_COLORS[p.gear.rarity], 0.7), 0.05)
 	for z in game.zones:
 		any = true
 		var col: Color = GameData.ZONES[z.type].color
