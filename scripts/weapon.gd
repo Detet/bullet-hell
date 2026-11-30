@@ -46,6 +46,7 @@ func _physics_process(delta: float) -> void:
 
 func _fire(target: Node2D) -> void:
 	var dmg := damage()
+	Audio.play("swing" if data.kind == "melee" else ("volley" if id == "bow" else "shoot"), 0.15, -6.0 if id == "bow" else 0.0)
 	match data.kind:
 		"melee":
 			swing = 1.0

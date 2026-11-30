@@ -45,6 +45,8 @@ var trait_id := ""
 var shake_amt := 0.0
 var shop_offers: Array = []
 var items_owned: Array = []
+var shard_streak := 0
+var last_shard_ms := 0
 
 # ================================================================ setup
 
@@ -240,6 +242,7 @@ func _next_wave() -> void:
 	state = "wave"
 	_close_menu()
 	get_tree().paused = false
+	Audio.play("wave", 0.0)
 	popup(player.global_position + Vector2(0, -60), "WAVE %d" % wave, Color(1, 1, 0.7), 1.8)
 
 func _end_wave() -> void:
@@ -339,6 +342,7 @@ func enemy_shoot(pos: Vector2, pattern: String, angle: float) -> void:
 	muzzle.global_position = pos + Vector2(0, -12)
 	muzzle.rotation = angle
 	Spawning.spawn(muzzle, pattern, "0")
+	Audio.play("spit", 0.15)
 
 # ================================================================ combat
 
@@ -349,7 +353,10 @@ func _roll_crit(dmg: float) -> Array:
 func _hit(e: Node2D, dmg: float, cls: String, dir: Vector2, kb: float) -> bool:
 	var r := _roll_crit(dmg)
 	var landed: bool = e.take_hit(r[0], cls, dir, kb, r[1])
+	if not landed and not e.dead:
+		Audio.play("block")
 	if landed:
+		Audio.play("hit", 0.15)
 		_sparks(e.global_position + Vector2(0, -12), blob_colors.get(e.type, Color.WHITE), 4)
 		if randf() * 100.0 < player.stats.life_steal:
 			player.heal(1)
@@ -401,6 +408,7 @@ func _update_grenades(delta: float) -> void:
 			var blast: float = g.data.blast
 			rings.append({"pos": g.to, "r": 10.0, "max": blast, "color": Color(1, 0.6, 0.2), "t": 1.0})
 			_sparks(g.to, Color(1, 0.7, 0.3), 16)
+			Audio.play("explode", 0.15, -4.0)
 			shake(4)
 			for e in enemies.duplicate():
 				if is_instance_valid(e) and not e.dead and e.global_position.distance_to(g.to) < blast + e.d.radius:
@@ -410,6 +418,7 @@ func _update_grenades(delta: float) -> void:
 func explosion(pos: Vector2, radius: float, dmg: float, from_enemy: bool) -> void:
 	rings.append({"pos": pos, "r": 10.0, "max": radius, "color": Color(1, 0.5, 0.1), "t": 1.0})
 	_sparks(pos, Color(1, 0.6, 0.2), 24)
+	Audio.play("explode", 0.1)
 	shake(7)
 	if from_enemy and player.global_position.distance_to(pos) < radius:
 		player.take_damage(dmg)
@@ -420,6 +429,7 @@ func explosion(pos: Vector2, radius: float, dmg: float, from_enemy: bool) -> voi
 func cast_ability(p: Node2D, ab: Dictionary) -> void:
 	var dmg: float = ab.damage + p.stats.get(ab.scale, 0.0) * 2.0
 	dmg *= 1.0 + p.stats.damage / 100.0
+	Audio.play({"Shockwave": "shockwave", "Frost Nova": "frost", "Volley": "volley"}[ab.name], 0.05)
 	match ab.name:
 		"Shockwave", "Frost Nova":
 			var col := Color(1, 0.9, 0.6) if ab.name == "Shockwave" else Color(0.6, 0.85, 1)
@@ -448,6 +458,8 @@ func _on_bullet_hit(body: Node, _i: int, _b: Dictionary, _l: int, _a: Area2D) ->
 
 func on_enemy_killed(e: Node2D) -> void:
 	kills += 1
+	Audio.play("splat", 0.2)
+	Audio.play("coin", 0.05)
 	var greed: float = player.trait_data.get("greed", 0.0)
 	var gain := int(round(e.d.money * (1.0 + greed) * (1.0 + wave * 0.1)))
 	money += gain   # money arrives automatically on kill
@@ -482,11 +494,16 @@ func _update_pickups(delta: float) -> void:
 
 func _collect(p: Dictionary) -> void:
 	if p.kind == "xp":
+		if state == "wave":
+			shard_streak = shard_streak + 1 if Time.get_ticks_msec() - last_shard_ms < 400 else 0
+			last_shard_ms = Time.get_ticks_msec()
+			Audio.play("shard", 0.0, 0.0, shard_streak)
 		xp += p.value * (1.0 + player.trait_data.get("scholar", 0.0))
 		while xp >= xp_needed():
 			xp -= xp_needed()
 			level += 1
 			pending_levels += 1
+			Audio.play("levelup", 0.0)
 			popup(player.global_position + Vector2(0, -50), "LEVEL UP!", Color(0.5, 1, 1), 1.2)
 			_sparks(player.global_position, Color(0.5, 1, 1), 20)
 
@@ -519,6 +536,7 @@ func _zone_reward(z: Dictionary) -> void:
 	var zd: Dictionary = GameData.ZONES[z.type]
 	rings.append({"pos": z.pos, "r": 20.0, "max": 260.0, "color": zd.color, "t": 1.0})
 	_sparks(z.pos, zd.color, 40)
+	Audio.play("capture", 0.0)
 	match z.type:
 		"forge":
 			var best := "melee"
@@ -583,6 +601,7 @@ func _buy(i: int) -> void:
 		player.add_stats(GameData.ITEMS[o.id].stats)
 		items_owned.append(o.id)
 	money -= o.price
+	Audio.play("buy", 0.0)
 	shop_offers.remove_at(i)
 	_menu_shop()
 
@@ -627,6 +646,7 @@ func _button(box: Container, text: String, cb: Callable, enabled := true) -> But
 	b.text = text
 	b.disabled = not enabled
 	b.custom_minimum_size = Vector2(420, 0)
+	b.pressed.connect(func(): Audio.play("click", 0.05))
 	b.pressed.connect(cb)
 	box.add_child(b)
 	if box.get_child_count() <= 3 or not box.get_children().any(func(c): return c is Button and c.has_focus()):

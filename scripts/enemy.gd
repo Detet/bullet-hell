@@ -93,6 +93,7 @@ func _physics_process(delta: float) -> void:
 	if d.get("explode"):
 		if fuse < 0 and dist < 70:
 			fuse = 0.7
+			Audio.play("fuse", 0.1)
 		if fuse >= 0:
 			fuse -= delta
 			want *= 0.3
@@ -130,6 +131,7 @@ func _leap(delta: float, player: Node2D) -> void:
 	if leap_cd <= 0 and dazed <= 0 and global_position.distance_to(player.global_position) < 380:
 		leap_cd = randf_range(2.5, 4.0)
 		leap_t = 0.0
+		Audio.play("leap", 0.15)
 		leap_from = global_position
 		leap_to = player.global_position + player.velocity * 0.35  # aims ahead of you
 		collision_mask = 0

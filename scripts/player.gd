@@ -74,6 +74,7 @@ func _physics_process(delta: float) -> void:
 	if Input.is_action_just_pressed("dash") and dash_cd <= 0.0:
 		dash_cd = max(0.3, stats.dash_cd)
 		dash_t = DASH_TIME
+		Audio.play("dash", 0.1)
 		dash_dir = facing
 		invuln = max(invuln, DASH_TIME + 0.05)
 	if dash_t > 0.0:
@@ -114,6 +115,7 @@ func take_damage(amount: float) -> void:
 		bubble_cd = trait_data.bubble
 		invuln = 0.5
 		game.popup(global_position, "bubble!", Color(0.6, 0.9, 1))
+		Audio.play("block", 0.0, 4.0)
 		return
 	if randf() * 100.0 < min(stats.dodge, 60.0):
 		game.popup(global_position, "dodge", Color(0.7, 0.9, 1))
@@ -125,6 +127,7 @@ func take_damage(amount: float) -> void:
 	var dmg := maxf(1.0, round(amount * mult))
 	hp -= dmg
 	invuln = 0.6
+	Audio.play("hurt", 0.05)
 	game.shake(6.0)
 	game.popup(global_position, "-%d" % dmg, Color(1, 0.3, 0.3))
 	if hp <= 0.0:
