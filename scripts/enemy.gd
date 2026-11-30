@@ -26,6 +26,9 @@ var dazed := 0.0
 # boomer
 var fuse := -1.0
 var dead := false
+var elite := false
+var size := 1.0
+var heal_cd := 3.0
 var shield_dir := Vector2.DOWN
 var sprite := Sprite2D.new()
 var shadow := Sprite2D.new()
@@ -34,8 +37,9 @@ var shield_sprite: Sprite2D
 func setup(enemy_type: String, hp_mult: float) -> void:
 	type = enemy_type
 	d = GameData.ENEMIES[type]
-	max_hp = d.hp * hp_mult
+	max_hp = d.hp * hp_mult * (4.0 if elite else 1.0)
 	hp = max_hp
+	size = 1.35 if elite else 1.0
 	fire_cd = randf_range(1.0, d.get("fire_every", 2.0))
 	leap_cd = randf_range(1.0, 3.0)
 
@@ -45,10 +49,12 @@ func _ready() -> void:
 	motion_mode = MOTION_MODE_FLOATING
 	var shape := CollisionShape2D.new()
 	shape.shape = CircleShape2D.new()
-	shape.shape.radius = d.radius * 0.8
+	shape.shape.radius = d.radius * 0.8 * size
 	add_child(shape)
 	shadow.texture = preload("res://assets/shadow.png")
-	shadow.scale = Vector2(d.radius / 28.0, d.radius / 28.0)
+	shadow.scale = Vector2.ONE * d.radius / 28.0 * size
+	if elite:
+		sprite.self_modulate = Color(1.25, 1.1, 0.6)
 	add_child(shadow)
 	sprite.texture = load(d.texture)
 	sprite.offset = Vector2(0, -sprite.texture.get_height() / 2.0 + 4)
@@ -79,6 +85,11 @@ func _physics_process(delta: float) -> void:
 	var want = dir * speed
 	if d.get("keep_away") and dist < d.keep_away:
 		want = -dir * speed * 0.7 + dir.orthogonal() * speed * 0.5
+	if d.get("heal_every"):
+		heal_cd -= delta
+		if heal_cd <= 0:
+			heal_cd = d.heal_every
+			game.enemy_heal(self, 130.0, 0.25)
 	if d.get("fire_every"):
 		fire_cd -= delta
 		if fire_cd <= 0 and dist < 650:
@@ -144,7 +155,7 @@ func _squash(delta: float) -> void:
 		target = Vector2(swell, swell)
 	if dazed > 0:
 		target = Vector2(1.25, 0.75)
-	sprite.scale = sprite.scale.lerp(target, min(1.0, delta * 12))
+	sprite.scale = sprite.scale.lerp(target * size, min(1.0, delta * 12))
 	var red := fuse >= 0 and int(fuse * 12) % 2 == 0
 	sprite.modulate = Color(3, 3, 3) if flash > 0 else (Color(1.8, 0.6, 0.6) if red else Color.WHITE)
 	if dazed > 0:

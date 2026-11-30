@@ -82,6 +82,15 @@ const WEAPONS := {
 	"wand": {"name": "Wand", "class": "elemental", "kind": "shot", "price": 13,
 		"damage": [4, 7, 11, 17], "cooldown": [0.8, 0.7, 0.6, 0.5], "range": 400,
 		"speed": 600, "pierce": 0, "count": 1, "spread": 0.0, "knockback": 40, "burn": 3.0, "scale": 1.0, "color": Color(1, 0.4, 1)},
+	"axe": {"name": "Woodcutter Axe", "class": "melee", "kind": "melee", "price": 16,
+		"damage": [14, 23, 35, 52], "cooldown": [1.5, 1.35, 1.2, 1.05], "range": 105, "arc": 2.6,
+		"knockback": 420, "scale": 1.3, "color": Color(0.7, 0.72, 0.78)},
+	"crossbow": {"name": "Crossbow", "class": "ranged", "kind": "shot", "price": 17,
+		"damage": [12, 19, 29, 44], "cooldown": [1.5, 1.35, 1.2, 1.05], "range": 600,
+		"speed": 1200, "pierce": 4, "count": 1, "spread": 0.0, "knockback": 140, "scale": 1.2, "color": Color(0.95, 0.85, 0.6)},
+	"frost_staff": {"name": "Frost Staff", "class": "elemental", "kind": "shot", "price": 15,
+		"damage": [3, 5, 8, 12], "cooldown": [0.7, 0.62, 0.55, 0.45], "range": 380,
+		"speed": 520, "pierce": 1, "count": 3, "spread": 0.5, "knockback": 20, "slow": 0.55, "scale": 0.8, "color": Color(0.6, 0.9, 1)},
 	"grenade": {"name": "Grenade Tube", "class": "elemental", "kind": "lob", "price": 18,
 		"damage": [10, 16, 25, 38], "cooldown": [1.8, 1.6, 1.4, 1.2], "range": 380, "blast": 90,
 		"knockback": 380, "scale": 0.8, "color": Color(1, 0.5, 0.2)},
@@ -106,6 +115,10 @@ const ENEMIES := {
 		"radius": 16, "xp": 3, "money": 2, "leap": true, "stun_weak": true},
 	"shell": {"texture": "res://assets/blob_shell.png", "hp": 32, "speed": 75, "contact": 2, "mass": 2.5,
 		"radius": 16, "xp": 4, "money": 3, "shield": true},
+	"mender": {"texture": "res://assets/blob_mender.png", "hp": 16, "speed": 85, "contact": 1, "mass": 1.0,
+		"radius": 14, "xp": 3, "money": 3, "keep_away": 220, "heal_every": 3.0},
+	"dart": {"texture": "res://assets/blob_dart.png", "hp": 5, "speed": 230, "contact": 1, "mass": 0.6,
+		"radius": 10, "xp": 1, "money": 1},
 	"boomer": {"texture": "res://assets/blob_boomer.png", "hp": 12, "speed": 140, "contact": 0, "mass": 1.0,
 		"radius": 15, "xp": 2, "money": 2, "explode": true, "blast": 110, "blast_damage": 4},
 }
@@ -118,7 +131,12 @@ const SPAWN_TABLE := [
 	{"enemy": "spitter", "from": 2, "weight": 3},
 	{"enemy": "shell", "from": 3, "weight": 3},
 	{"enemy": "big_blob", "from": 4, "weight": 2},
+	{"enemy": "dart", "from": 2, "weight": 3},
+	{"enemy": "mender", "from": 3, "weight": 2},
 ]
+## From this wave, a few blobs spawn as golden elites: x4 HP and x4 loot.
+const ELITE_FROM := 3
+const ELITE_CHANCE := 0.04
 
 # ---------------------------------------------------------------- traits
 ## Pick one at the start, after the character. Each has an upside and a downside.
@@ -178,7 +196,7 @@ const PATHS := {
 	"deadeye": {"name": "Deadeye", "desc": "Shots pierce 1 more blob, crits do x3",
 		"need": {"ranged": 8, "crit": 20}},
 	"archmage": {"name": "Archmage", "desc": "+35% Ability Haste, your ability casts twice",
-		"need": {"elemental": 8, "ability_haste": 30}},
+		"need": {"elemental": 10, "ability_haste": 30}},
 	"pyromancer": {"name": "Pyromancer", "desc": "Burning blobs explode when they die",
 		"need": {"elemental": 6}, "affinity": "fire"},
 	"frost_warden": {"name": "Frost Warden", "desc": "Cold aura: blobs near you are always slowed",
@@ -190,13 +208,13 @@ const PATHS := {
 	"bulwark": {"name": "Bulwark", "desc": "Dashing into blobs slams them (damage from Armor)",
 		"need": {"armor": 8}, "trait": "tank"},
 	"bubble_weaver": {"name": "Bubble Weaver", "desc": "Bubble recharges in 4 s and bursts, hurting blobs",
-		"need": {"elemental": 4}, "trait": "bubble"},
+		"need": {"elemental": 7}, "trait": "bubble"},
 	"wind_runner": {"name": "Wind Runner", "desc": "Your dash leaves a cutting wind trail",
 		"need": {"dodge": 12}, "trait": "sprinter"},
 	"stoneheart": {"name": "Stoneheart", "desc": "+4 Armor, blobs that touch you get hurt",
 		"need": {"max_hp": 28}, "race": "dwarf"},
 	"moonbow": {"name": "Moonbow", "desc": "Every 5 s fire 8 moon arrows that pierce all",
-		"need": {"range": 100}, "race": "elf"},
+		"need": {"range": 170}, "race": "elf"},
 	"sporecaller": {"name": "Sporecaller", "desc": "Each XP shard heals 0.25 HP",
 		"need": {"pickup": 180}, "race": "mossling"},
 	"polymath": {"name": "Polymath", "desc": "+25% Damage",
@@ -222,6 +240,11 @@ const ITEMS := {
 	"plate": {"name": "Iron Plate", "price": 18, "stats": {"armor": 3, "speed": -3}},
 	"glass": {"name": "Glass Cannon", "price": 25, "stats": {"damage": 20, "max_hp": -4}},
 	"rune": {"name": "Hourglass Rune", "price": 20, "stats": {"ability_haste": 25}},
+	"acorn": {"name": "Acorn Charm", "price": 14, "stats": {"max_hp": 3, "pickup": 30}},
+	"feather": {"name": "Owl Feather", "price": 16, "stats": {"dodge": 6, "max_hp": -2}},
+	"lantern": {"name": "Firefly Lantern", "price": 16, "stats": {"elemental": 2, "range": 30}},
+	"mushroom": {"name": "Odd Mushroom", "price": 15, "stats": {"hp_regen": 1.5, "damage": -5}},
+	"whistle": {"name": "Hunter's Whistle", "price": 17, "stats": {"ranged": 2, "crit": 3}},
 }
 
 ## Level-up choices: one stat at a time.

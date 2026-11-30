@@ -80,6 +80,17 @@ func _draw() -> void:
 		"bow":
 			draw_arc(Vector2(-4, 0), 12, -1.2, 1.2, 12, c, 3)
 			draw_line(Vector2(0, -11), Vector2(0, 11), Color(1, 1, 1, 0.6), 1)
+		"axe":
+			draw_line(Vector2(-6, 0), Vector2(18, 0), Color(0.5, 0.33, 0.2), 3)
+			draw_colored_polygon(PackedVector2Array([Vector2(12, -2), Vector2(22, -9), Vector2(24, 2), Vector2(14, 3)]), c)
+		"crossbow":
+			draw_line(Vector2(-6, 0), Vector2(16, 0), Color(0.5, 0.33, 0.2), 4)
+			draw_line(Vector2(10, -10), Vector2(10, 10), c, 3)
+			draw_line(Vector2(10, -10), Vector2(2, 0), Color(1, 1, 1, 0.5), 1)
+			draw_line(Vector2(10, 10), Vector2(2, 0), Color(1, 1, 1, 0.5), 1)
+		"frost_staff":
+			draw_line(Vector2(-8, 0), Vector2(14, 0), Color(0.75, 0.85, 0.95), 3)
+			draw_colored_polygon(PackedVector2Array([Vector2(14, 0), Vector2(18, -5), Vector2(22, 0), Vector2(18, 5)]), c)
 		"wand":
 			draw_line(Vector2(-6, 0), Vector2(14, 0), Color(0.5, 0.3, 0.2), 3)
 			draw_circle(Vector2(16, 0), 4, c)

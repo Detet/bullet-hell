@@ -45,7 +45,7 @@ func hints(n: int) -> String:
 		var bits := []
 		for k in need:
 			bits.append("%s %d/%d" % [GameData.STAT_NAMES[k], int(game.player.stats.get(k, 0.0)), int(need[k])])
-		parts.append("%s (%s)" % [GameData.PATHS[id].name, ", ".join(bits)])
+		parts.append("%s (%s)" % [GameData.PATHS[id].name, "ready next wave" if progress(id) >= 1.0 else ", ".join(bits)])
 	return "   ".join(parts)
 
 func set_race(id: String) -> void:

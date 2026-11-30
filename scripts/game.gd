@@ -538,7 +538,8 @@ func _pick_enemy() -> String:
 func spawn_enemy(type: String, pos: Vector2, scaled := true) -> void:
 	var e := EnemyScript.new()
 	e.game = self
-	e.setup(type, 1.0 + (wave - 1) * 0.3 if scaled else 1.0)
+	e.elite = scaled and wave >= GameData.ELITE_FROM and randf() < GameData.ELITE_CHANCE
+	e.setup(type, 1.0 + (wave - 1) * 0.35 if scaled else 1.0)
 	e.position = pos
 	world.add_child(e)
 	enemies.append(e)
@@ -554,6 +555,13 @@ func nearest_enemy(pos: Vector2, max_range: float) -> Node2D:
 			best_d = dd
 			best = e
 	return best
+
+## Mender blobs: heal blobs around them (kill menders first).
+func enemy_heal(from: Node2D, radius: float, frac: float) -> void:
+	rings.append({"pos": from.global_position, "r": 10.0, "max": radius, "color": Color(0.5, 1, 0.85), "t": 0.8})
+	for e in enemies:
+		if is_instance_valid(e) and not e.dead and e != from and e.global_position.distance_to(from.global_position) < radius:
+			e.hp = min(e.max_hp, e.hp + e.max_hp * frac)
 
 func enemy_shoot(pos: Vector2, pattern: String, angle: float) -> void:
 	muzzle.global_position = pos + Vector2(0, -12)
@@ -592,7 +600,7 @@ func melee_hit(pos: Vector2, dir: Vector2, reach: float, arc: float, dmg: float,
 
 func spawn_projectile(pos: Vector2, vel: Vector2, dmg: float, data: Dictionary, reach: float) -> void:
 	projectiles.append({"pos": pos, "vel": vel, "dmg": dmg, "cls": data["class"], "pierce": data.get("pierce", 0) + (1 if paths.has("deadeye") else 0),
-		"life": reach / vel.length(), "kb": data.knockback, "burn": data.get("burn", 0.0), "color": data.color, "hit": {}})
+		"life": reach / vel.length(), "kb": data.knockback, "burn": data.get("burn", 0.0), "slow": data.get("slow", 0.0), "color": data.color, "hit": {}})
 
 func _update_projectiles(delta: float) -> void:
 	for p in projectiles.duplicate():
@@ -610,6 +618,8 @@ func _update_projectiles(delta: float) -> void:
 				if _hit(e, p.dmg, p.cls, dir, p.kb):
 					if p.burn > 0:
 						e.apply_burn(p.burn + player.stats.elemental * 0.5, 2.0)
+					if p.slow > 0 and is_instance_valid(e):
+						e.apply_slow(p.slow, 1.5)
 					p.pierce -= 1
 				else:
 					p.pierce = -1  # blocked by a shield
@@ -697,10 +707,11 @@ func on_enemy_killed(e: Node2D) -> void:
 	Audio.play("splat", 0.2)
 	Audio.play("coin", 0.05)
 	var greed: float = player.trait_data.get("greed", 0.0)
-	var gain := int(round(e.d.money * (1.0 + greed) * (1.0 + wave * 0.1)))
+	var loot := 4 if e.elite else 1
+	var gain := int(round(e.d.money * loot * (1.0 + greed) * (1.0 + wave * 0.05)))
 	money += gain   # money arrives automatically on kill
 	popup(e.global_position + Vector2(10, -30), "+%d$" % gain, Color(1, 0.85, 0.3), 0.7)
-	for i in e.d.xp:
+	for i in e.d.xp * loot:
 		pickups.append({"pos": e.global_position, "z": 0.0, "vz": randf_range(150, 260),
 			"vel": Vector2(randf_range(-90, 90), randf_range(-90, 90)), "kind": "xp", "value": 1.0})
 	splats.append({"pos": e.global_position, "color": blob_colors.get(e.type, Color.GREEN), "r": e.d.radius * randf_range(1.0, 1.6), "rot": randf() * TAU, "a": 0.55})
@@ -820,15 +831,15 @@ func add_weapon(id: String, tier: int) -> bool:
 
 func _roll_shop() -> void:
 	shop_offers.clear()
-	for i in 4:
-		if randf() < 0.5:
+	for i in 5:
+		if randf() < 0.45:
 			var id: String = GameData.WEAPONS.keys().pick_random()
 			var tier := 2 if (wave >= 4 and randf() < 0.3) else 1
 			shop_offers.append({"kind": "weapon", "id": id, "tier": tier,
-				"price": int(GameData.WEAPONS[id].price * tier * 1.6 * (1.0 + wave * 0.12))})
+				"price": int(GameData.WEAPONS[id].price * tier * 1.6 * (1.0 + wave * 0.25))})
 		else:
 			var id: String = GameData.ITEMS.keys().pick_random()
-			shop_offers.append({"kind": "item", "id": id, "price": int(GameData.ITEMS[id].price * (1.0 + wave * 0.12))})
+			shop_offers.append({"kind": "item", "id": id, "price": int(GameData.ITEMS[id].price * (1.0 + wave * 0.25))})
 
 func _buy(i: int) -> void:
 	var o: Dictionary = shop_offers[i]
@@ -952,7 +963,11 @@ func _menu_shop() -> void:
 			for k in it.stats:
 				parts.append("%s%s %s" % ["+" if it.stats[k] > 0 else "", str(it.stats[k]), GameData.STAT_NAMES[k]])
 			label = "%s  (%s)  -  %d$" % [it.name, ", ".join(parts), o.price]
-		_button(box, label, _buy.bind(i), money >= o.price)
+		var fits: bool = o.kind != "weapon" or player.weapons.size() < GameData.MAX_WEAPONS \
+			or player.weapons.any(func(w): return w.id == o.id and w.tier == o.tier and o.tier < 4)
+		if not fits:
+			label += "  (slots full)"
+		_button(box, label, _buy.bind(i), money >= o.price and fits)
 	var reroll := 2 + wave
 	_button(box, "Reroll  -  %d$" % reroll, func(): if money >= reroll: money -= reroll; _roll_shop(); _menu_shop(), money >= reroll)
 	_button(box, "Start wave %d  >" % (wave + 1), _next_wave)

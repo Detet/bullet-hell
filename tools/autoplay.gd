@@ -29,6 +29,8 @@ func _process(delta: float) -> void:
 	if game.state == "wave" and game.player:
 		for id in unlock:
 			game.paths.unlock(id)
+			if id == "phoenix":
+				game.player.take_damage(999)  # so the revive gets tested
 		unlock.clear()
 		_steer()
 	if shot_dir != "" and t >= next_shot:
@@ -38,6 +40,11 @@ func _process(delta: float) -> void:
 	if t >= end_at:
 		print("AUTOPLAY wave=%d level=%d kills=%d money=%d hp=%.1f state=%s race=%s aff=%s paths=%s" % [game.wave, game.level, game.kills, game.money, game.player.hp if game.player else 0.0, game.state,
 			game.paths.race if game.paths else "", game.paths.affinity if game.paths else "", game.paths.owned if game.paths else []])
+		if game.paths:
+			print("PHOENIX_USED=%s" % game.paths.phoenix_used)
+		if game.player:
+			var st: Dictionary = game.player.stats
+			print("STATS " + ", ".join(["melee", "ranged", "elemental", "armor", "crit", "attack_speed", "range", "hp_regen", "max_hp", "dodge", "pickup"].map(func(k): return "%s=%s" % [k, snapped(st[k], 0.1)])))
 		get_tree().quit()
 
 func _press_menu() -> void:

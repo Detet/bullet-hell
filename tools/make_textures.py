@@ -157,6 +157,12 @@ def enemies():
     ImageDraw.Draw(img).ellipse([13, 19, 21, 25], fill=(60, 10, 50))   # spitting mouth
     save(img, "blob_spitter.png")
     save(blob(32, 28, (220, 80, 60), angry=True), "blob_jumper.png")
+    img = blob(30, 26, (130, 225, 210))
+    d = ImageDraw.Draw(img)
+    d.line([(15, 4), (15, 12)], fill=(255, 255, 255), width=3)          # little white cross: mender
+    d.line([(11, 8), (19, 8)], fill=(255, 255, 255), width=3)
+    save(img, "blob_mender.png")
+    save(blob(22, 18, (250, 215, 80), angry=True), "blob_dart.png")
     img = blob(34, 30, (80, 130, 210))
     ImageDraw.Draw(img).arc([4, 2, 30, 26], 200, 340, fill=(40, 60, 120), width=3)  # shell ridge
     save(img, "blob_shell.png")
