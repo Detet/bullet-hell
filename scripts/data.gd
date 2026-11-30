@@ -1,0 +1,175 @@
+class_name GameData
+## All the numbers live here. Add a character, weapon, enemy or item by adding
+## one entry to the right dictionary - the game picks it up automatically.
+
+# ---------------------------------------------------------------- stats
+## Every stat the player has. Characters, items and level-ups add to these.
+const BASE_STATS := {
+	"max_hp": 15.0, "hp_regen": 0.0, "armor": 0.0, "dodge": 0.0,
+	"speed": 0.0,            # % bonus
+	"damage": 0.0,           # % bonus to all damage
+	"melee": 0.0, "ranged": 0.0, "elemental": 0.0,  # flat bonus per class
+	"attack_speed": 0.0,     # % bonus
+	"crit": 5.0,             # % chance, crits do x2
+	"range": 0.0,            # flat bonus
+	"pickup": 80.0,          # pickup radius in px
+	"life_steal": 0.0,       # % chance to heal 1 on hit
+	"ability_haste": 0.0,    # % faster ability cooldown
+	"dash_cd": 1.2,          # seconds
+}
+
+## Shown names for the HUD / level-up cards.
+const STAT_NAMES := {
+	"max_hp": "Max HP", "hp_regen": "HP Regen", "armor": "Armor", "dodge": "Dodge %",
+	"speed": "Speed %", "damage": "Damage %", "melee": "Melee Dmg", "ranged": "Ranged Dmg",
+	"elemental": "Elemental Dmg", "attack_speed": "Attack Speed %", "crit": "Crit %",
+	"range": "Range", "pickup": "Pickup Radius", "life_steal": "Life Steal %",
+	"ability_haste": "Ability Haste %", "dash_cd": "Dash Cooldown",
+}
+
+# ---------------------------------------------------------------- characters
+## stats: added to BASE_STATS. class_mult: damage multiplier per weapon class.
+const CHARACTERS := {
+	"knight": {
+		"name": "Knight", "texture": "res://assets/knight.png",
+		"desc": "+5 Max HP, +3 Armor, +3 Melee\n-50% Ranged damage, -5% Speed\nAbility: Shockwave (push + hurt)",
+		"stats": {"max_hp": 5, "armor": 3, "melee": 3, "speed": -5},
+		"class_mult": {"ranged": 0.5},
+		"weapon": "sword", "ability": "shockwave",
+	},
+	"ranger": {
+		"name": "Ranger", "texture": "res://assets/ranger.png",
+		"desc": "+60 Range, +10% Crit, +2 Ranged\n-4 Max HP, -2 Armor\nAbility: Volley (ring of arrows)",
+		"stats": {"range": 60, "crit": 10, "ranged": 2, "max_hp": -4, "armor": -2},
+		"class_mult": {"melee": 0.7},
+		"weapon": "bow", "ability": "volley",
+	},
+	"mage": {
+		"name": "Mage", "texture": "res://assets/mage.png",
+		"desc": "+3 Elemental, +30% Ability Haste, +40 Pickup\n-30% Melee & Ranged damage, -2 Max HP\nAbility: Frost Nova (slow + hurt)",
+		"stats": {"elemental": 3, "ability_haste": 30, "pickup": 40, "max_hp": -2},
+		"class_mult": {"melee": 0.7, "ranged": 0.7},
+		"weapon": "wand", "ability": "frost_nova",
+	},
+}
+
+const ABILITIES := {
+	"shockwave": {"name": "Shockwave", "cooldown": 6.0, "radius": 150.0, "damage": 8.0, "scale": "melee", "knockback": 700.0},
+	"volley": {"name": "Volley", "cooldown": 5.0, "count": 14, "damage": 5.0, "scale": "ranged"},
+	"frost_nova": {"name": "Frost Nova", "cooldown": 7.0, "radius": 200.0, "damage": 6.0, "scale": "elemental", "slow": 0.5, "slow_time": 3.0},
+}
+
+# ---------------------------------------------------------------- weapons
+## damage/cooldown are per tier (1..4). Buying a copy of a weapon you already
+## own at the same tier merges them into the next tier.
+## kind: melee = swing arc, shot = projectile, lob = arcing grenade.
+const WEAPONS := {
+	"sword": {"name": "Sword", "class": "melee", "kind": "melee", "price": 12,
+		"damage": [8, 14, 22, 34], "cooldown": [0.9, 0.8, 0.7, 0.6], "range": 110, "arc": 1.6,
+		"knockback": 260, "scale": 1.0, "color": Color(0.85, 0.88, 0.95)},
+	"spear": {"name": "Spear", "class": "melee", "kind": "melee", "price": 14,
+		"damage": [10, 17, 26, 40], "cooldown": [1.2, 1.1, 1.0, 0.9], "range": 170, "arc": 0.45,
+		"knockback": 160, "scale": 1.0, "color": Color(0.75, 0.6, 0.4)},
+	"pistol": {"name": "Pistol", "class": "ranged", "kind": "shot", "price": 10,
+		"damage": [5, 8, 13, 20], "cooldown": [0.6, 0.55, 0.5, 0.4], "range": 420,
+		"speed": 900, "pierce": 0, "count": 1, "spread": 0.0, "knockback": 60, "scale": 1.0, "color": Color(1, 0.9, 0.5)},
+	"shotgun": {"name": "Shotgun", "class": "ranged", "kind": "shot", "price": 16,
+		"damage": [3, 5, 8, 12], "cooldown": [1.2, 1.1, 1.0, 0.9], "range": 280,
+		"speed": 800, "pierce": 1, "count": 5, "spread": 0.5, "knockback": 220, "scale": 0.8, "color": Color(1, 0.6, 0.3)},
+	"bow": {"name": "Bow", "class": "ranged", "kind": "shot", "price": 13,
+		"damage": [7, 12, 18, 28], "cooldown": [0.95, 0.85, 0.75, 0.65], "range": 520,
+		"speed": 750, "pierce": 2, "count": 1, "spread": 0.0, "knockback": 90, "scale": 1.0, "color": Color(0.7, 1, 0.6)},
+	"wand": {"name": "Wand", "class": "elemental", "kind": "shot", "price": 13,
+		"damage": [4, 7, 11, 17], "cooldown": [0.8, 0.7, 0.6, 0.5], "range": 400,
+		"speed": 600, "pierce": 0, "count": 1, "spread": 0.0, "knockback": 40, "burn": 3.0, "scale": 1.0, "color": Color(1, 0.4, 1)},
+	"grenade": {"name": "Grenade Tube", "class": "elemental", "kind": "lob", "price": 18,
+		"damage": [10, 16, 25, 38], "cooldown": [1.8, 1.6, 1.4, 1.2], "range": 380, "blast": 90,
+		"knockback": 380, "scale": 0.8, "color": Color(1, 0.5, 0.2)},
+}
+const MAX_WEAPONS := 6
+const TIER_COLORS := [Color(0.85, 0.85, 0.85), Color(0.4, 0.7, 1), Color(0.8, 0.4, 1), Color(1, 0.35, 0.35)]
+
+# ---------------------------------------------------------------- enemies
+## All enemies are blobs. Strengths/weaknesses are flags enemy.gd understands:
+## armor = flat damage removed per hit (rapid fire is bad, big hits are good)
+## shield = blocks ranged shots from the front (flank it or use melee/elemental)
+## weak_melee = takes x1.5 from melee, stun_weak = x2 damage while dazed after a leap
+## split = spawns smaller blobs on death, explode = swells up and bursts near you
+const ENEMIES := {
+	"blob": {"texture": "res://assets/blob_green.png", "hp": 7, "speed": 120, "contact": 1, "mass": 1.0,
+		"radius": 13, "xp": 1, "money": 1},
+	"big_blob": {"texture": "res://assets/blob_big.png", "hp": 70, "speed": 60, "contact": 3, "mass": 4.0,
+		"radius": 26, "xp": 5, "money": 4, "armor": 4, "split": "blob", "split_count": 3},
+	"spitter": {"texture": "res://assets/blob_spitter.png", "hp": 14, "speed": 90, "contact": 1, "mass": 1.0,
+		"radius": 15, "xp": 3, "money": 2, "keep_away": 300, "weak_melee": true, "fire_every": 2.4},
+	"jumper": {"texture": "res://assets/blob_jumper.png", "hp": 24, "speed": 80, "contact": 2, "mass": 2.0,
+		"radius": 16, "xp": 3, "money": 2, "leap": true, "stun_weak": true},
+	"shell": {"texture": "res://assets/blob_shell.png", "hp": 32, "speed": 75, "contact": 2, "mass": 2.5,
+		"radius": 16, "xp": 4, "money": 3, "shield": true},
+	"boomer": {"texture": "res://assets/blob_boomer.png", "hp": 12, "speed": 140, "contact": 0, "mass": 1.0,
+		"radius": 15, "xp": 2, "money": 2, "explode": true, "blast": 110, "blast_damage": 4},
+}
+
+## Which enemies appear from which wave, and how often (weight).
+const SPAWN_TABLE := [
+	{"enemy": "blob", "from": 1, "weight": 10},
+	{"enemy": "boomer", "from": 1, "weight": 2},
+	{"enemy": "jumper", "from": 2, "weight": 3},
+	{"enemy": "spitter", "from": 2, "weight": 3},
+	{"enemy": "shell", "from": 3, "weight": 3},
+	{"enemy": "big_blob", "from": 4, "weight": 2},
+]
+
+# ---------------------------------------------------------------- traits
+## Pick one at the start, after the character. Each has an upside and a downside.
+## Special flags (bubble, berserk, greed, scholar) are handled in game code.
+const TRAITS := {
+	"bubble": {"name": "Bubble Shield", "desc": "Blocks 1 hit, recharges in 8 s\n-10% Damage",
+		"stats": {"damage": -10}, "bubble": 8.0},
+	"berserk": {"name": "Berserker", "desc": "+30% Damage while under half HP\n-3 Armor",
+		"stats": {"armor": -3}, "berserk": 30.0},
+	"greedy": {"name": "Greedy", "desc": "+35% Money from kills\n-15% XP",
+		"stats": {}, "greed": 0.35, "scholar": -0.15},
+	"scholar": {"name": "Scholar", "desc": "+30% XP\n-10% Damage",
+		"stats": {"damage": -10}, "scholar": 0.3},
+	"sprinter": {"name": "Sprinter", "desc": "+15% Speed, faster dash\n-3 Max HP",
+		"stats": {"speed": 15, "dash_cd": -0.4, "max_hp": -3}},
+	"tank": {"name": "Tank", "desc": "+8 Max HP, +2 Armor\n-12% Speed",
+		"stats": {"max_hp": 8, "armor": 2, "speed": -12}},
+}
+
+# ---------------------------------------------------------------- items
+## Shop items: permanent stat changes, often with a downside.
+const ITEMS := {
+	"whetstone": {"name": "Whetstone", "price": 15, "stats": {"melee": 3}},
+	"scope": {"name": "Scope", "price": 15, "stats": {"range": 50, "ranged": 1}},
+	"ember": {"name": "Ember Stone", "price": 15, "stats": {"elemental": 3}},
+	"boots": {"name": "Swift Boots", "price": 18, "stats": {"speed": 10, "dash_cd": -0.15}},
+	"magnet": {"name": "Magnet", "price": 12, "stats": {"pickup": 60}},
+	"heart": {"name": "Big Heart", "price": 20, "stats": {"max_hp": 6, "hp_regen": 0.5}},
+	"coffee": {"name": "Strong Coffee", "price": 20, "stats": {"attack_speed": 12, "armor": -1}},
+	"clover": {"name": "Four-Leaf Clover", "price": 18, "stats": {"crit": 6}},
+	"fang": {"name": "Leech Fang", "price": 22, "stats": {"life_steal": 4}},
+	"plate": {"name": "Iron Plate", "price": 18, "stats": {"armor": 3, "speed": -3}},
+	"glass": {"name": "Glass Cannon", "price": 25, "stats": {"damage": 20, "max_hp": -4}},
+	"rune": {"name": "Hourglass Rune", "price": 20, "stats": {"ability_haste": 25}},
+}
+
+## Level-up choices: one stat at a time.
+const LEVEL_UPS := [
+	{"max_hp": 3}, {"hp_regen": 0.5}, {"armor": 1}, {"dodge": 4}, {"speed": 6},
+	{"damage": 8}, {"melee": 2}, {"ranged": 2}, {"elemental": 2}, {"attack_speed": 8},
+	{"crit": 5}, {"range": 30}, {"pickup": 40}, {"life_steal": 3}, {"ability_haste": 12},
+]
+
+# ---------------------------------------------------------------- capture zones
+## Stand inside the circle to fill it. Enemies rush in while you capture.
+const ZONES := {
+	"forge": {"name": "Forge", "color": Color(1, 0.55, 0.25), "time": 9.0, "reward": "+3 damage to your best class"},
+	"shrine": {"name": "Shrine", "color": Color(0.4, 1, 0.6), "time": 8.0, "reward": "Full heal, +3 Max HP"},
+	"vault": {"name": "Vault", "color": Color(1, 0.85, 0.3), "time": 10.0, "reward": "Big pile of money"},
+	"library": {"name": "Library", "color": Color(0.5, 0.7, 1), "time": 10.0, "reward": "Instant level up"},
+	"armory": {"name": "Armory", "color": Color(0.9, 0.4, 0.9), "time": 12.0, "reward": "Free random weapon"},
+}
+
+const ARENA_SIZE := Vector2(3200, 3200)

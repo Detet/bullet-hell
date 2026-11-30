@@ -1,0 +1,1006 @@
+extends Node2D
+## The whole run: character + trait pick, waves, capture zones, pickups,
+## level-ups and the shop between waves. Enemy bullets use BulletUpHell.
+
+const PlayerScript := preload("res://scripts/player.gd")
+const EnemyScript := preload("res://scripts/enemy.gd")
+const WeaponScript := preload("res://scripts/weapon.gd")
+const BulletPropsNode := preload("res://addons/BulletUpHell/Nodes/BuHBulletProperties.gd")
+const SpawnPatternNode := preload("res://addons/BulletUpHell/Nodes/BuHPattern.gd")
+const ARENA := Rect2(Vector2.ZERO, GameData.ARENA_SIZE)
+
+var world := Node2D.new()      # y-sorted: trees, rocks, blobs, player
+var ground_fx := Node2D.new()  # drawn on the floor: splats, pickups, zones
+var top_fx := Node2D.new()     # drawn above everything: shots, popups, rings
+var camera := Camera2D.new()
+var ui := CanvasLayer.new()
+var hud := Control.new()
+var menu: Control = null
+var muzzle := Node2D.new()
+
+var player: CharacterBody2D
+var enemies: Array = []
+var projectiles: Array = []
+var grenades: Array = []
+var pickups: Array = []        # {pos, z, vz, vel, kind:"xp"/"coin", value}
+var particles: Array = []
+var popups: Array = []
+var rings: Array = []          # expanding circles for abilities/explosions
+var splats: Array = []
+var telegraphs: Array = []     # {pos, t, type}
+var zones: Array = []
+var blob_colors := {}
+var glow_fx := Node2D.new()    # additive layer: shots, sparks
+var sway_mat := ShaderMaterial.new()
+var fadeables: Array = []      # tall sprites that go see-through when you walk behind them
+var player_light := PointLight2D.new()
+
+var state := "select"
+var wave := 0
+var wave_time := 0.0
+var wave_len := 30.0
+var spawn_acc := 0.0
+var money := 0
+var xp := 0.0
+var level := 1
+var pending_levels := 0
+var kills := 0
+var trait_id := ""
+var shake_amt := 0.0
+var shop_offers: Array = []
+var items_owned: Array = []
+var shard_streak := 0
+var last_shard_ms := 0
+
+# ================================================================ setup
+
+func _ready() -> void:
+	_setup_input()
+	Spawning.get_node("SFX/0").volume_db = -80
+	Spawning.bullet_collided_body.connect(_on_bullet_hit)
+	add_child(muzzle)
+	_build_world()
+	_register_bullets()
+	_build_atmosphere()
+	add_child(ui)
+	ui.layer = 2
+	ui.process_mode = Node.PROCESS_MODE_ALWAYS
+	hud.set_anchors_preset(Control.PRESET_FULL_RECT)
+	hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud.draw.connect(_draw_hud)
+	ui.add_child(hud)
+	for id in GameData.ENEMIES:
+		var img: Image = load(GameData.ENEMIES[id].texture).get_image()
+		blob_colors[id] = img.get_pixel(img.get_width() / 2, img.get_height() / 2 + 2)
+	_menu_character()
+	if "--autoplay" in OS.get_cmdline_user_args():
+		var bot: Node = load("res://tools/autoplay.gd").new()
+		bot.game = self
+		add_child(bot)
+
+func _setup_input() -> void:
+	var keys := {
+		"left": [KEY_LEFT, KEY_A], "right": [KEY_RIGHT, KEY_D],
+		"up": [KEY_UP, KEY_W], "down": [KEY_DOWN, KEY_S],
+		"dash": [KEY_SPACE, KEY_SHIFT],
+	}
+	for action in keys:
+		if InputMap.has_action(action):
+			continue
+		InputMap.add_action(action)
+		for k in keys[action]:
+			var ev := InputEventKey.new()
+			ev.physical_keycode = k
+			InputMap.action_add_event(action, ev)
+
+func _build_world() -> void:
+	var outside := Sprite2D.new()
+	outside.texture = preload("res://assets/forest_floor.png")
+	outside.texture_repeat = CanvasItem.TEXTURE_REPEAT_ENABLED
+	outside.region_enabled = true
+	outside.region_rect = Rect2(0, 0, ARENA.size.x + 1600, ARENA.size.y + 1600)
+	outside.centered = false
+	outside.position = Vector2(-800, -800)
+	add_child(outside)
+	var grass := Sprite2D.new()
+	grass.texture = preload("res://assets/ground.png")
+	grass.texture_repeat = CanvasItem.TEXTURE_REPEAT_ENABLED
+	grass.region_enabled = true
+	grass.region_rect = ARENA
+	grass.centered = false
+	add_child(grass)
+
+	add_child(ground_fx)
+	ground_fx.draw.connect(_draw_ground_fx)
+	world.y_sort_enabled = true
+	add_child(world)
+	glow_fx.z_index = 45
+	var add_mat := CanvasItemMaterial.new()
+	add_mat.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+	glow_fx.material = add_mat
+	add_child(glow_fx)
+	glow_fx.draw.connect(_draw_glow_fx)
+	top_fx.z_index = 50
+	add_child(top_fx)
+	top_fx.draw.connect(_draw_top_fx)
+	camera.position_smoothing_enabled = true
+	camera.position_smoothing_speed = 7.0
+
+	sway_mat.shader = preload("res://assets/shaders/sway.gdshader")
+	# Tree wall around the arena: a thick, jittered band of trees.
+	var tree_tex := [preload("res://assets/tree.png"), preload("res://assets/pine.png")]
+	for row in 5:
+		var inset := -40.0 - row * 85.0
+		var step := 70.0 + row * 6
+		var x := inset
+		while x < ARENA.size.x - inset:
+			for y in [inset, ARENA.size.y - inset]:
+				_tree(tree_tex.pick_random(), Vector2(x + randf_range(-25, 25), y + randf_range(-30, 30)), row)
+			x += step
+		var y2 := inset
+		while y2 < ARENA.size.y - inset:
+			for x2 in [inset, ARENA.size.x - inset]:
+				_tree(tree_tex.pick_random(), Vector2(x2 + randf_range(-30, 30), y2 + randf_range(-25, 25)), row)
+			y2 += step
+
+	# Capture zones spread over the map, one of each type.
+	var spots := [Vector2(600, 600), Vector2(2600, 650), Vector2(1600, 1500), Vector2(650, 2550), Vector2(2550, 2600)]
+	var types := GameData.ZONES.keys()
+	types.shuffle()
+	for i in types.size():
+		zones.append({"type": types[i], "pos": spots[i], "progress": 0.0, "done": false, "spawn_acc": 0.0})
+		for k in 3:
+			var c := Sprite2D.new()
+			c.texture = preload("res://assets/crystal.png")
+			c.offset = Vector2(0, -22)
+			c.position = spots[i] + Vector2(130, 0).rotated(TAU * k / 3 + 0.5)
+			c.modulate = GameData.ZONES[types[i]].color.lightened(0.3)
+			world.add_child(c)
+		_light(spots[i], GameData.ZONES[types[i]].color, 2.2, 0.7)
+
+	# Scattered rocks and trees inside, kept away from zones and the start.
+	for i in 70:
+		var p := Vector2(randf_range(150, ARENA.size.x - 150), randf_range(150, ARENA.size.y - 150))
+		var ok := p.distance_to(ARENA.size / 2) > 300
+		for z in zones:
+			ok = ok and p.distance_to(z.pos) > 240
+		if not ok:
+			continue
+		if randf() < 0.6:
+			_prop(preload("res://assets/rock.png"), p, 24.0, Vector2(0, -18))
+		else:
+			_prop(tree_tex.pick_random(), p, 18.0, Vector2(0, -55))
+
+	# Grass tufts and flowers: pure decor, they sway in the wind.
+	var tuft := preload("res://assets/tuft.png")
+	var decor := [tuft, tuft, tuft, tuft, tuft, tuft, tuft,
+		preload("res://assets/flower_a.png"), preload("res://assets/flower_b.png"), preload("res://assets/flower_c.png")]
+	for i in 800:
+		var d := Sprite2D.new()
+		d.texture = decor.pick_random()
+		d.offset = Vector2(0, -d.texture.get_height() / 2.0)
+		# Clumps look more natural than an even spread.
+		var clump := Vector2(randf_range(80, ARENA.size.x - 80), randf_range(80, ARENA.size.y - 80)) if i % 6 == 0 else Vector2.ZERO
+		d.position = clump if clump != Vector2.ZERO else Vector2(randf_range(40, ARENA.size.x - 40), randf_range(40, ARENA.size.y - 40))
+		d.scale = Vector2.ONE * (randf_range(0.8, 1.3) if d.texture == tuft else randf_range(0.55, 0.75))
+		if d.texture != tuft:
+			d.self_modulate = Color(0.8, 0.8, 0.8)  # keep flowers quieter than pickups
+		d.material = sway_mat
+		d.modulate = Color(1, 1, 1).darkened(randf_range(0.0, 0.15))
+		world.add_child(d)
+
+func _light(pos: Vector2, color: Color, scale_: float, energy: float) -> PointLight2D:
+	var l := PointLight2D.new()
+	l.texture = preload("res://assets/light.png")
+	l.texture_scale = scale_
+	l.color = color
+	l.energy = energy
+	l.position = pos
+	add_child(l)
+	return l
+
+func _build_atmosphere() -> void:
+	# Warm late-afternoon tint; lights brighten zones and the player.
+	var cm := CanvasModulate.new()
+	cm.color = Color(0.9, 0.91, 0.86)
+	add_child(cm)
+	player_light.texture = preload("res://assets/light.png")
+	player_light.texture_scale = 2.6
+	player_light.color = Color(1, 0.92, 0.75)
+	player_light.energy = 0.55
+	add_child(player_light)
+
+	# Drifting cloud shadows over everything.
+	var clouds := Sprite2D.new()
+	var nt := NoiseTexture2D.new()
+	nt.seamless = true
+	nt.width = 512
+	nt.height = 512
+	nt.noise = FastNoiseLite.new()
+	nt.noise.frequency = 0.006
+	var cmat := ShaderMaterial.new()
+	cmat.shader = preload("res://assets/shaders/clouds.gdshader")
+	cmat.set_shader_parameter("noise", nt)
+	clouds.material = cmat
+	clouds.texture = PlaceholderTexture2D.new()
+	clouds.texture.size = ARENA.size + Vector2(1600, 1600)
+	clouds.centered = false
+	clouds.position = Vector2(-800, -800)
+	clouds.z_index = 40
+	add_child(clouds)
+
+	# Fireflies and falling leaves follow the camera so they always fill the view.
+	var ff := CPUParticles2D.new()
+	ff.texture = preload("res://assets/glow.png")
+	ff.amount = 45
+	ff.lifetime = 7.0
+	ff.preprocess = 7.0
+	ff.emission_shape = CPUParticles2D.EMISSION_SHAPE_RECTANGLE
+	ff.emission_rect_extents = Vector2(760, 460)
+	ff.gravity = Vector2.ZERO
+	ff.direction = Vector2(0, -1)
+	ff.spread = 180
+	ff.initial_velocity_min = 6
+	ff.initial_velocity_max = 22
+	ff.orbit_velocity_min = -0.02
+	ff.orbit_velocity_max = 0.02
+	ff.scale_amount_min = 0.25
+	ff.scale_amount_max = 0.6
+	var ramp := Gradient.new()
+	ramp.set_color(0, Color(1, 0.95, 0.5, 0))
+	ramp.set_color(1, Color(1, 0.95, 0.5, 0))
+	ramp.add_point(0.3, Color(1, 0.95, 0.55, 0.9))
+	ramp.add_point(0.5, Color(0.9, 1, 0.5, 0.3))
+	ramp.add_point(0.7, Color(1, 0.95, 0.55, 0.9))
+	ff.color_ramp = ramp
+	var fmat := CanvasItemMaterial.new()
+	fmat.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+	ff.material = fmat
+	ff.z_index = 44
+	camera.add_child(ff)
+	var leaves := CPUParticles2D.new()
+	leaves.texture = preload("res://assets/leaf.png")
+	leaves.amount = 18
+	leaves.lifetime = 9.0
+	leaves.preprocess = 9.0
+	leaves.emission_shape = CPUParticles2D.EMISSION_SHAPE_RECTANGLE
+	leaves.emission_rect_extents = Vector2(800, 40)
+	leaves.position = Vector2(-200, -460)
+	leaves.gravity = Vector2(14, 22)
+	leaves.initial_velocity_min = 10
+	leaves.initial_velocity_max = 30
+	leaves.angular_velocity_min = -90
+	leaves.angular_velocity_max = 90
+	leaves.angle_min = 0
+	leaves.angle_max = 360
+	leaves.scale_amount_min = 0.7
+	leaves.scale_amount_max = 1.2
+	var lr := Gradient.new()
+	lr.set_color(0, Color(0.85, 0.6, 0.25, 0.0))
+	lr.set_color(1, Color(0.6, 0.7, 0.25, 0.0))
+	lr.add_point(0.1, Color(0.9, 0.6, 0.25, 0.9))
+	lr.add_point(0.85, Color(0.65, 0.75, 0.3, 0.8))
+	leaves.color_ramp = lr
+	leaves.z_index = 46
+	camera.add_child(leaves)
+
+	# Screen-wide grade + vignette sits between the world and the UI.
+	var post_layer := CanvasLayer.new()
+	post_layer.layer = 1
+	var rect := ColorRect.new()
+	rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var pmat := ShaderMaterial.new()
+	pmat.shader = preload("res://assets/shaders/post.gdshader")
+	rect.material = pmat
+	post_layer.add_child(rect)
+	add_child(post_layer)
+
+## Trees and props in front of the player fade out so you never lose sight of yourself.
+func _update_fade() -> void:
+	if player == null:
+		return
+	var pp := player.global_position
+	for s in fadeables:
+		var dx: float = absf(s.global_position.x - pp.x)
+		var dy: float = s.global_position.y - pp.y
+		var behind := dx < 60 and dy > 0 and dy < 130
+		s.modulate.a = move_toward(s.modulate.a, 0.4 if behind else 1.0, 0.08)
+
+func _tree(tex: Texture2D, pos: Vector2, row: int) -> void:
+	var s := Sprite2D.new()
+	s.texture = tex
+	s.offset = Vector2(0, -tex.get_height() / 2.0 + 6)
+	s.position = pos
+	var sc := randf_range(0.9, 1.3)
+	s.scale = Vector2(sc * (1 if randf() < 0.5 else -1), sc)
+	s.modulate = Color(1, 1, 1).darkened(0.1 + row * 0.1)
+	s.material = sway_mat
+	world.add_child(s)
+	if row == 0:
+		fadeables.append(s)
+
+func _prop(tex: Texture2D, pos: Vector2, radius: float, off: Vector2) -> void:
+	var body := StaticBody2D.new()
+	body.collision_layer = 4
+	body.collision_mask = 0
+	body.position = pos
+	var shape := CollisionShape2D.new()
+	shape.shape = CircleShape2D.new()
+	shape.shape.radius = radius
+	body.add_child(shape)
+	var sh := Sprite2D.new()
+	sh.texture = preload("res://assets/shadow.png")
+	sh.scale = Vector2(radius / 20.0, radius / 20.0)
+	body.add_child(sh)
+	var s := Sprite2D.new()
+	s.texture = tex
+	s.offset = off
+	if tex.get_height() > 80:
+		s.material = sway_mat
+	body.add_child(s)
+	world.add_child(body)
+	fadeables.append(s)
+
+func _register_bullets() -> void:
+	var node := BulletPropsNode.new()
+	node.id = "spit"
+	var p := BulletProps.new()
+	p.speed = 210
+	p.scale = 0.55
+	p.death_outside_box = Rect2(-400, -400, ARENA.size.x + 800, ARENA.size.y + 800)
+	p.death_after_time = 5
+	var g := Gradient.new()
+	g.set_color(0, Color(1, 0.45, 1))
+	g.set_color(1, Color(1, 0.45, 1))
+	p.spec_modulate = g
+	node.props = p
+	add_child(node)
+	Spawning.create_pool("spit", "0", 300)
+	var sp := SpawnPatternNode.new()
+	sp.id = "spit3"
+	var pat := PatternCircle.new()
+	pat.bullet = "spit"
+	pat.nbr = 3
+	pat.angle_total = 0.6
+	pat.angle_decal = -0.2
+	sp.pattern = pat
+	add_child(sp)
+
+# ================================================================ run flow
+
+func _start_run(char_id: String) -> void:
+	player = PlayerScript.new()
+	player.game = self
+	player.setup(char_id)
+	player.position = ARENA.size / 2
+	player.died.connect(_on_player_died)
+	world.add_child(player)
+	player.add_child(camera)
+	camera.make_current()
+	add_weapon(GameData.CHARACTERS[char_id].weapon, 1)
+
+func _apply_trait(id: String) -> void:
+	trait_id = id
+	player.trait_data = GameData.TRAITS[id]
+	player.add_stats(GameData.TRAITS[id].stats)
+	player.hp = player.stats.max_hp
+	_next_wave()
+
+func _next_wave() -> void:
+	wave += 1
+	wave_len = min(60.0, 25.0 + wave * 5.0)
+	wave_time = 0.0
+	player.hp = player.stats.max_hp
+	for z in zones:
+		z.done = false
+		z.progress = 0.0
+	state = "wave"
+	_close_menu()
+	get_tree().paused = false
+	Audio.play("wave", 0.0)
+	popup(player.global_position + Vector2(0, -60), "WAVE %d" % wave, Color(1, 1, 0.7), 1.8)
+
+func _end_wave() -> void:
+	state = "between"
+	Spawning.clear_all_bullets()
+	for e in enemies.duplicate():
+		if is_instance_valid(e):
+			e.queue_free()
+	enemies.clear()
+	telegraphs.clear()
+	for p in pickups:   # Brotator-style: everything left gets collected
+		_collect(p)
+	pickups.clear()
+	get_tree().paused = true
+	_after_wave_menus()
+
+func _after_wave_menus() -> void:
+	if pending_levels > 0:
+		pending_levels -= 1
+		_menu_level_up()
+	else:
+		_roll_shop()
+		_menu_shop()
+
+func _physics_process(delta: float) -> void:
+	shake_amt = max(0.0, shake_amt - delta * 30)
+	camera.offset = Vector2(randf_range(-1, 1), randf_range(-1, 1)) * shake_amt
+	_update_fx(delta)
+	_update_fade()
+	if player:
+		player_light.global_position = player.global_position + Vector2(0, -10)
+	if state != "wave" or get_tree().paused:
+		return
+	wave_time += delta
+	if wave_time >= wave_len:
+		_end_wave()
+		return
+	_spawn_logic(delta)
+	_update_zones(delta)
+	_update_projectiles(delta)
+	_update_grenades(delta)
+	_update_pickups(delta)
+	_contact_damage()
+	enemies = enemies.filter(func(e): return is_instance_valid(e) and not e.dead)
+	if player.trait_data.has("bubble"):
+		player.bubble_cd -= delta
+
+# ================================================================ spawning
+
+func _spawn_logic(delta: float) -> void:
+	var rate := 1.0 + wave * 0.55
+	var cap := 50 + wave * 15
+	spawn_acc += delta * rate
+	while spawn_acc >= 1.0:
+		spawn_acc -= 1.0
+		if enemies.size() + telegraphs.size() >= cap:
+			break
+		var pos := player.global_position + Vector2(randf_range(380, 760), 0).rotated(randf() * TAU)
+		pos = pos.clamp(Vector2(60, 60), ARENA.size - Vector2(60, 60))
+		telegraphs.append({"pos": pos, "t": 0.9, "type": _pick_enemy()})
+	for tg in telegraphs.duplicate():
+		tg.t -= delta
+		if tg.t <= 0:
+			telegraphs.erase(tg)
+			spawn_enemy(tg.type, tg.pos, true)
+
+func _pick_enemy() -> String:
+	var pool := GameData.SPAWN_TABLE.filter(func(r): return wave >= r.from)
+	var total := 0
+	for r in pool:
+		total += r.weight
+	var roll := randi() % total
+	for r in pool:
+		roll -= r.weight
+		if roll < 0:
+			return r.enemy
+	return "blob"
+
+func spawn_enemy(type: String, pos: Vector2, scaled := true) -> void:
+	var e := EnemyScript.new()
+	e.game = self
+	e.setup(type, 1.0 + (wave - 1) * 0.3 if scaled else 1.0)
+	e.position = pos
+	world.add_child(e)
+	enemies.append(e)
+
+func nearest_enemy(pos: Vector2, max_range: float) -> Node2D:
+	var best: Node2D = null
+	var best_d := max_range * max_range
+	for e in enemies:
+		if not is_instance_valid(e) or e.dead or e.z > 30:
+			continue
+		var dd: float = pos.distance_squared_to(e.global_position)
+		if dd < best_d:
+			best_d = dd
+			best = e
+	return best
+
+func enemy_shoot(pos: Vector2, pattern: String, angle: float) -> void:
+	muzzle.global_position = pos + Vector2(0, -12)
+	muzzle.rotation = angle
+	Spawning.spawn(muzzle, pattern, "0")
+	Audio.play("spit", 0.15)
+
+# ================================================================ combat
+
+func _roll_crit(dmg: float) -> Array:
+	var crit: bool = randf() * 100.0 < player.stats.crit
+	return [dmg * (2.0 if crit else 1.0), crit]
+
+func _hit(e: Node2D, dmg: float, cls: String, dir: Vector2, kb: float) -> bool:
+	var r := _roll_crit(dmg)
+	var landed: bool = e.take_hit(r[0], cls, dir, kb, r[1])
+	if not landed and not e.dead:
+		Audio.play("block")
+	if landed:
+		Audio.play("hit", 0.15)
+		_sparks(e.global_position + Vector2(0, -12), blob_colors.get(e.type, Color.WHITE), 4)
+		if randf() * 100.0 < player.stats.life_steal:
+			player.heal(1)
+	return landed
+
+func melee_hit(pos: Vector2, dir: Vector2, reach: float, arc: float, dmg: float, data: Dictionary, _p) -> void:
+	for e in enemies.duplicate():
+		if not is_instance_valid(e) or e.dead:
+			continue
+		var to: Vector2 = e.global_position - pos
+		if to.length() < reach + e.d.radius and absf(dir.angle_to(to)) < arc / 2 + 0.2:
+			_hit(e, dmg, data["class"], to.normalized(), data.knockback)
+
+func spawn_projectile(pos: Vector2, vel: Vector2, dmg: float, data: Dictionary, reach: float) -> void:
+	projectiles.append({"pos": pos, "vel": vel, "dmg": dmg, "cls": data["class"], "pierce": data.get("pierce", 0),
+		"life": reach / vel.length(), "kb": data.knockback, "burn": data.get("burn", 0.0), "color": data.color, "hit": {}})
+
+func _update_projectiles(delta: float) -> void:
+	for p in projectiles.duplicate():
+		p.pos += p.vel * delta
+		p.life -= delta
+		if p.life <= 0:
+			projectiles.erase(p)
+			continue
+		for e in enemies:
+			if not is_instance_valid(e) or e.dead or p.hit.has(e):
+				continue
+			if p.pos.distance_squared_to(e.global_position + Vector2(0, -10)) < pow(e.d.radius + 5, 2):
+				p.hit[e] = true
+				var dir: Vector2 = p.vel.normalized()
+				if _hit(e, p.dmg, p.cls, dir, p.kb):
+					if p.burn > 0:
+						e.apply_burn(p.burn + player.stats.elemental * 0.5, 2.0)
+					p.pierce -= 1
+				else:
+					p.pierce = -1  # blocked by a shield
+				if p.pierce < 0:
+					projectiles.erase(p)
+					break
+
+func spawn_grenade(from: Vector2, to: Vector2, dmg: float, data: Dictionary) -> void:
+	grenades.append({"from": from, "to": to, "t": 0.0, "dur": 0.75, "dmg": dmg, "data": data})
+
+func _update_grenades(delta: float) -> void:
+	for g in grenades.duplicate():
+		g.t += delta / g.dur
+		if g.t >= 1.0:
+			grenades.erase(g)
+			var blast: float = g.data.blast
+			rings.append({"pos": g.to, "r": 10.0, "max": blast, "color": Color(1, 0.6, 0.2), "t": 1.0})
+			_sparks(g.to, Color(1, 0.7, 0.3), 16)
+			Audio.play("explode", 0.15, -4.0)
+			shake(4)
+			for e in enemies.duplicate():
+				if is_instance_valid(e) and not e.dead and e.global_position.distance_to(g.to) < blast + e.d.radius:
+					_hit(e, g.dmg, g.data["class"], (e.global_position - g.to).normalized(), g.data.knockback)
+
+## Exploding blobs: hurt the player AND other blobs - lure them into crowds.
+func explosion(pos: Vector2, radius: float, dmg: float, from_enemy: bool) -> void:
+	rings.append({"pos": pos, "r": 10.0, "max": radius, "color": Color(1, 0.5, 0.1), "t": 1.0})
+	_sparks(pos, Color(1, 0.6, 0.2), 24)
+	Audio.play("explode", 0.1)
+	shake(7)
+	if from_enemy and player.global_position.distance_to(pos) < radius:
+		player.take_damage(dmg)
+	for e in enemies.duplicate():
+		if is_instance_valid(e) and not e.dead and e.global_position.distance_to(pos) < radius:
+			e.take_hit(dmg * 3.0, "elemental", (e.global_position - pos).normalized(), 400)
+
+func cast_ability(p: Node2D, ab: Dictionary) -> void:
+	var dmg: float = ab.damage + p.stats.get(ab.scale, 0.0) * 2.0
+	dmg *= 1.0 + p.stats.damage / 100.0
+	Audio.play({"Shockwave": "shockwave", "Frost Nova": "frost", "Volley": "volley"}[ab.name], 0.05)
+	match ab.name:
+		"Shockwave", "Frost Nova":
+			var col := Color(1, 0.9, 0.6) if ab.name == "Shockwave" else Color(0.6, 0.85, 1)
+			rings.append({"pos": p.global_position, "r": 10.0, "max": ab.radius, "color": col, "t": 1.0})
+			shake(3)
+			for e in enemies.duplicate():
+				if is_instance_valid(e) and not e.dead and e.global_position.distance_to(p.global_position) < ab.radius:
+					var dir: Vector2 = (e.global_position - p.global_position).normalized()
+					_hit(e, dmg, ab.scale, dir, ab.get("knockback", 100.0))
+					if ab.has("slow") and is_instance_valid(e):
+						e.apply_slow(ab.slow, ab.slow_time)
+		"Volley":
+			var data := {"class": "ranged", "knockback": 80, "pierce": 1, "color": Color(0.8, 1, 0.6)}
+			for i in ab.count:
+				spawn_projectile(p.global_position + Vector2(0, -10), Vector2(700, 0).rotated(TAU * i / ab.count), dmg, data, 450)
+
+func _contact_damage() -> void:
+	for e in enemies:
+		if is_instance_valid(e) and not e.dead and e.z < 20 and e.d.contact > 0:
+			if e.global_position.distance_to(player.global_position) < e.d.radius + player.HITBOX:
+				player.take_damage(e.d.contact + floor(wave / 3.0))
+
+func _on_bullet_hit(body: Node, _i: int, _b: Dictionary, _l: int, _a: Area2D) -> void:
+	if body == player:
+		player.take_damage(1 + floor(wave / 4.0))
+
+func on_enemy_killed(e: Node2D) -> void:
+	kills += 1
+	Audio.play("splat", 0.2)
+	Audio.play("coin", 0.05)
+	var greed: float = player.trait_data.get("greed", 0.0)
+	var gain := int(round(e.d.money * (1.0 + greed) * (1.0 + wave * 0.1)))
+	money += gain   # money arrives automatically on kill
+	popup(e.global_position + Vector2(10, -30), "+%d$" % gain, Color(1, 0.85, 0.3), 0.7)
+	for i in e.d.xp:
+		pickups.append({"pos": e.global_position, "z": 0.0, "vz": randf_range(150, 260),
+			"vel": Vector2(randf_range(-90, 90), randf_range(-90, 90)), "kind": "xp", "value": 1.0})
+	splats.append({"pos": e.global_position, "color": blob_colors.get(e.type, Color.GREEN), "r": e.d.radius * randf_range(1.0, 1.6), "rot": randf() * TAU, "a": 0.55})
+	if splats.size() > 160:
+		splats.pop_front()
+	_sparks(e.global_position + Vector2(0, -8), blob_colors.get(e.type, Color.GREEN), 10)
+
+# ================================================================ pickups
+
+func _update_pickups(delta: float) -> void:
+	var pr: float = player.stats.pickup
+	for p in pickups.duplicate():
+		# Pop out with a little bounce (height z + gravity), then get magnetised.
+		if p.z > 0 or p.vz > 0:
+			p.vz -= 900 * delta
+			p.z = max(0.0, p.z + p.vz * delta)
+			if p.z == 0.0:
+				p.vz = -p.vz * 0.35 if absf(p.vz) > 60 else 0.0
+			p.pos += p.vel * delta
+			p.vel *= 0.92
+		var dist: float = p.pos.distance_to(player.global_position)
+		if dist < pr:
+			p.pos = p.pos.move_toward(player.global_position, delta * (300 + (pr - dist) * 6))
+		if dist < 16:
+			pickups.erase(p)
+			_collect(p)
+
+func _collect(p: Dictionary) -> void:
+	if p.kind == "xp":
+		if state == "wave":
+			shard_streak = shard_streak + 1 if Time.get_ticks_msec() - last_shard_ms < 400 else 0
+			last_shard_ms = Time.get_ticks_msec()
+			Audio.play("shard", 0.0, 0.0, shard_streak)
+		xp += p.value * (1.0 + player.trait_data.get("scholar", 0.0))
+		while xp >= xp_needed():
+			xp -= xp_needed()
+			level += 1
+			pending_levels += 1
+			Audio.play("levelup", 0.0)
+			popup(player.global_position + Vector2(0, -50), "LEVEL UP!", Color(0.5, 1, 1), 1.2)
+			_sparks(player.global_position, Color(0.5, 1, 1), 20)
+
+func xp_needed() -> float:
+	return 8.0 + level * 5.0
+
+# ================================================================ zones
+
+func _update_zones(delta: float) -> void:
+	for z in zones:
+		if z.done:
+			continue
+		var zd: Dictionary = GameData.ZONES[z.type]
+		var inside: bool = player.global_position.distance_to(z.pos) < 110
+		if inside:
+			z.progress += delta / zd.time
+			# Defend: blobs pour in from around the circle while you capture.
+			z.spawn_acc += delta * (1.2 + wave * 0.3)
+			while z.spawn_acc >= 1.0:
+				z.spawn_acc -= 1.0
+				var p: Vector2 = z.pos + Vector2(randf_range(320, 450), 0).rotated(randf() * TAU)
+				telegraphs.append({"pos": p.clamp(Vector2(60, 60), ARENA.size - Vector2(60, 60)), "t": 0.8, "type": _pick_enemy()})
+		else:
+			z.progress = max(0.0, z.progress - delta / zd.time * 0.5)
+		if z.progress >= 1.0:
+			z.done = true
+			_zone_reward(z)
+
+func _zone_reward(z: Dictionary) -> void:
+	var zd: Dictionary = GameData.ZONES[z.type]
+	rings.append({"pos": z.pos, "r": 20.0, "max": 260.0, "color": zd.color, "t": 1.0})
+	_sparks(z.pos, zd.color, 40)
+	Audio.play("capture", 0.0)
+	match z.type:
+		"forge":
+			var best := "melee"
+			for c in ["ranged", "elemental"]:
+				if player.class_mult(c) > player.class_mult(best):
+					best = c
+			player.add_stats({best: 3})
+		"shrine":
+			player.add_stats({"max_hp": 3})
+			player.hp = player.stats.max_hp
+		"vault":
+			money += 25 + wave * 10
+		"library":
+			pending_levels += 1
+		"armory":
+			add_weapon(GameData.WEAPONS.keys().pick_random(), 1 if wave < 4 else 2)
+	popup(z.pos + Vector2(0, -80), "%s captured!  %s" % [zd.name, zd.reward], zd.color, 2.5)
+
+# ================================================================ weapons / shop
+
+func add_weapon(id: String, tier: int) -> bool:
+	for w in player.weapons:   # merge: two of the same weapon + tier -> next tier
+		if w.id == id and w.tier == tier and tier < 4:
+			w.tier += 1
+			popup(player.global_position + Vector2(0, -40), "%s -> Tier %d" % [w.data.name, w.tier], GameData.TIER_COLORS[w.tier - 1])
+			return true
+	if player.weapons.size() >= GameData.MAX_WEAPONS:
+		return false
+	var w := WeaponScript.new()
+	w.setup(id, tier)
+	w.player = player
+	w.game = self
+	w.top_level = true
+	w.z_index = 5
+	player.weapons.append(w)
+	for i in player.weapons.size():
+		player.weapons[i].slot = i
+	add_child(w)
+	w.global_position = player.global_position
+	return true
+
+func _roll_shop() -> void:
+	shop_offers.clear()
+	for i in 4:
+		if randf() < 0.5:
+			var id: String = GameData.WEAPONS.keys().pick_random()
+			var tier := 2 if (wave >= 4 and randf() < 0.3) else 1
+			shop_offers.append({"kind": "weapon", "id": id, "tier": tier,
+				"price": int(GameData.WEAPONS[id].price * tier * 1.6 * (1.0 + wave * 0.12))})
+		else:
+			var id: String = GameData.ITEMS.keys().pick_random()
+			shop_offers.append({"kind": "item", "id": id, "price": int(GameData.ITEMS[id].price * (1.0 + wave * 0.12))})
+
+func _buy(i: int) -> void:
+	var o: Dictionary = shop_offers[i]
+	if money < o.price:
+		return
+	if o.kind == "weapon":
+		if not add_weapon(o.id, o.tier):
+			return
+	else:
+		player.add_stats(GameData.ITEMS[o.id].stats)
+		items_owned.append(o.id)
+	money -= o.price
+	Audio.play("buy", 0.0)
+	shop_offers.remove_at(i)
+	_menu_shop()
+
+# ================================================================ menus
+
+func _close_menu() -> void:
+	if menu:
+		menu.queue_free()
+		menu = null
+
+func _make_menu(title: String, subtitle: String) -> VBoxContainer:
+	_close_menu()
+	menu = PanelContainer.new()
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.06, 0.09, 0.08, 0.92)
+	sb.border_color = Color(0.5, 0.8, 0.6, 0.6)
+	sb.set_border_width_all(2)
+	sb.set_corner_radius_all(10)
+	sb.set_content_margin_all(18)
+	menu.add_theme_stylebox_override("panel", sb)
+	menu.set_anchors_preset(Control.PRESET_CENTER)
+	ui.add_child(menu)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 8)
+	menu.add_child(box)
+	var l := Label.new()
+	l.text = title
+	l.add_theme_font_size_override("font_size", 28)
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(l)
+	if subtitle != "":
+		var s := Label.new()
+		s.text = subtitle
+		s.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		s.modulate = Color(0.8, 0.9, 0.85)
+		box.add_child(s)
+	menu.resized.connect(func(): if is_instance_valid(menu): menu.position = (get_viewport().get_visible_rect().size - menu.size) / 2)
+	return box
+
+func _button(box: Container, text: String, cb: Callable, enabled := true) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.disabled = not enabled
+	b.custom_minimum_size = Vector2(420, 0)
+	b.pressed.connect(func(): Audio.play("click", 0.05))
+	b.pressed.connect(cb)
+	box.add_child(b)
+	if box.get_child_count() <= 3 or not box.get_children().any(func(c): return c is Button and c.has_focus()):
+		b.call_deferred("grab_focus")
+	return b
+
+func _menu_character() -> void:
+	get_tree().paused = true
+	var box := _make_menu("Choose your hero", "Arrows + Enter, or click")
+	for id in GameData.CHARACTERS:
+		var c: Dictionary = GameData.CHARACTERS[id]
+		_button(box, "%s\n%s" % [c.name, c.desc], func(): _start_run(id); _menu_trait())
+
+func _menu_trait() -> void:
+	var box := _make_menu("Choose a trait", "Every trait has an upside and a downside")
+	for id in GameData.TRAITS:
+		var t: Dictionary = GameData.TRAITS[id]
+		_button(box, "%s\n%s" % [t.name, t.desc], func(): _apply_trait(id))
+
+func _menu_level_up() -> void:
+	var box := _make_menu("Level up!", "Pick one")
+	var picks := GameData.LEVEL_UPS.duplicate()
+	picks.shuffle()
+	for i in 4:
+		var up: Dictionary = picks[i]
+		var k: String = up.keys()[0]
+		_button(box, "+%s %s" % [str(up[k]), GameData.STAT_NAMES[k]], func(): player.add_stats(up); _after_wave_menus())
+
+func _menu_shop() -> void:
+	var box := _make_menu("Shop  -  wave %d done" % wave, "Money: %d$     Weapons %d/%d (buy a copy to merge)" % [money, player.weapons.size(), GameData.MAX_WEAPONS])
+	for i in shop_offers.size():
+		var o: Dictionary = shop_offers[i]
+		var label := ""
+		if o.kind == "weapon":
+			var w: Dictionary = GameData.WEAPONS[o.id]
+			label = "%s  (Tier %d %s)  dmg %d  -  %d$" % [w.name, o.tier, w["class"], w.damage[o.tier - 1], o.price]
+		else:
+			var it: Dictionary = GameData.ITEMS[o.id]
+			var parts := []
+			for k in it.stats:
+				parts.append("%s%s %s" % ["+" if it.stats[k] > 0 else "", str(it.stats[k]), GameData.STAT_NAMES[k]])
+			label = "%s  (%s)  -  %d$" % [it.name, ", ".join(parts), o.price]
+		_button(box, label, _buy.bind(i), money >= o.price)
+	var reroll := 2 + wave
+	_button(box, "Reroll  -  %d$" % reroll, func(): if money >= reroll: money -= reroll; _roll_shop(); _menu_shop(), money >= reroll)
+	_button(box, "Start wave %d  >" % (wave + 1), _next_wave)
+
+func _on_player_died() -> void:
+	state = "dead"
+	get_tree().paused = true
+	var box := _make_menu("You were blobbed", "Wave %d   Level %d   Kills %d" % [wave, level, kills])
+	_button(box, "Try again", func(): get_tree().paused = false; Spawning.change_scene_to_file("res://main.tscn"))
+
+# ================================================================ fx
+
+func shake(amount: float) -> void:
+	shake_amt = max(shake_amt, amount)
+
+func popup(pos: Vector2, text: String, color := Color.WHITE, time := 0.8) -> void:
+	popups.append({"pos": pos, "text": text, "color": color, "t": time, "max": time})
+
+func _sparks(pos: Vector2, color: Color, n: int) -> void:
+	for i in n:
+		particles.append({"pos": pos, "vel": Vector2(randf_range(60, 260), 0).rotated(randf() * TAU), "t": randf_range(0.3, 0.6), "color": color, "size": randf_range(2, 4)})
+
+func _update_fx(delta: float) -> void:
+	for p in particles:
+		p.pos += p.vel * delta
+		p.vel *= 0.9
+		p.t -= delta
+	particles = particles.filter(func(p): return p.t > 0)
+	for p in popups:
+		p.pos.y -= 30 * delta
+		p.t -= delta
+	popups = popups.filter(func(p): return p.t > 0)
+	for r in rings:
+		r.r = lerpf(r.r, r.max, delta * 10)
+		r.t -= delta * 2.5
+	rings = rings.filter(func(r): return r.t > 0)
+	for s in splats:
+		s.a = max(0.0, s.a - delta * 0.01)
+	ground_fx.queue_redraw()
+	top_fx.queue_redraw()
+	glow_fx.queue_redraw()
+	hud.queue_redraw()
+
+func _draw_ground_fx() -> void:
+	for s in splats:
+		ground_fx.draw_set_transform(s.pos, s.rot, Vector2(1, 0.6))
+		ground_fx.draw_circle(Vector2.ZERO, s.r, Color(s.color, s.a))
+		ground_fx.draw_circle(Vector2(s.r * 0.9, 0), s.r * 0.3, Color(s.color, s.a))
+	ground_fx.draw_set_transform(Vector2.ZERO)
+	var t := Time.get_ticks_msec() / 1000.0
+	for z in zones:
+		var zd: Dictionary = GameData.ZONES[z.type]
+		var c: Color = zd.color
+		var a := 0.15 if z.done else 0.35 + sin(t * 2.0) * 0.1
+		ground_fx.draw_set_transform(z.pos, 0, Vector2(1, 0.75))  # tilted circle = perspective
+		ground_fx.draw_circle(Vector2.ZERO, 110, Color(c, a * 0.4))
+		ground_fx.draw_arc(Vector2.ZERO, 110, t * 0.3, t * 0.3 + TAU, 64, Color(c, a + 0.2), 3)
+		if z.progress > 0 and not z.done:
+			ground_fx.draw_arc(Vector2.ZERO, 120, -PI / 2, -PI / 2 + TAU * z.progress, 64, Color(c, 0.9), 8)
+		ground_fx.draw_set_transform(Vector2.ZERO)
+	for tg in telegraphs:
+		var k: float = 1.0 - tg.t / 0.9
+		ground_fx.draw_set_transform(tg.pos, 0, Vector2(1, 0.6))
+		ground_fx.draw_circle(Vector2.ZERO, 16 * k, Color(1, 0.3, 0.3, 0.35))
+		ground_fx.draw_arc(Vector2.ZERO, 18, 0, TAU, 20, Color(1, 0.4, 0.4, 0.7), 2)
+		ground_fx.draw_set_transform(Vector2.ZERO)
+	var shard := preload("res://assets/shard.png")
+	var shadow := preload("res://assets/shadow.png")
+	for p in pickups:
+		ground_fx.draw_texture_rect(shadow, Rect2(p.pos - Vector2(8, 3), Vector2(16, 6)), false)
+		ground_fx.draw_texture(shard, p.pos - Vector2(7, 17 + p.z + sin(t * 4 + p.pos.x) * 2))
+
+func _draw_glow_fx() -> void:
+	var glow := preload("res://assets/glow.png")
+	for p in projectiles:
+		glow_fx.draw_line(p.pos, p.pos - p.vel * 0.03, Color(p.color, 0.35), 4)
+		glow_fx.draw_texture_rect(glow, Rect2(p.pos - Vector2(12, 12), Vector2(24, 24)), false, p.color)
+	for p in particles:
+		var sz: float = p.size * 2.5
+		glow_fx.draw_texture_rect(glow, Rect2(p.pos - Vector2.ONE * sz / 2, Vector2.ONE * sz), false, Color(p.color, p.t * 1.6))
+
+func _draw_top_fx() -> void:
+	var shadow := preload("res://assets/shadow.png")
+	for g in grenades:
+		var ground: Vector2 = g.from.lerp(g.to, g.t)
+		var h: float = sin(g.t * PI) * 120.0
+		top_fx.draw_texture_rect(shadow, Rect2(ground - Vector2(10, 4), Vector2(20, 8)), false, Color(1, 1, 1, 1 - h / 200))
+		top_fx.draw_circle(ground - Vector2(0, h), 6, Color(0.3, 0.3, 0.3))
+		top_fx.draw_circle(ground - Vector2(1, h + 2), 3, g.data.color)
+	for r in rings:
+		top_fx.draw_set_transform(r.pos, 0, Vector2(1, 0.75))
+		top_fx.draw_arc(Vector2.ZERO, r.r, 0, TAU, 48, Color(r.color, r.t), 6 * r.t + 1)
+		top_fx.draw_circle(Vector2.ZERO, r.r, Color(r.color, r.t * 0.15))
+		top_fx.draw_set_transform(Vector2.ZERO)
+	var font := ThemeDB.fallback_font
+	for p in popups:
+		var a: float = min(1.0, p.t / p.max * 2.0)
+		top_fx.draw_string_outline(font, p.pos - Vector2(40, 0), p.text, HORIZONTAL_ALIGNMENT_CENTER, 80 if p.text.length() < 8 else 400, 14, 4, Color(0, 0, 0, a))
+		top_fx.draw_string(font, p.pos - Vector2(40, 0), p.text, HORIZONTAL_ALIGNMENT_CENTER, 80 if p.text.length() < 8 else 400, 14, Color(p.color, a))
+	if player and player.trait_data.has("bubble") and player.bubble_cd <= 0:
+		top_fx.draw_arc(player.global_position + Vector2(0, -14), 22, 0, TAU, 32, Color(0.6, 0.9, 1, 0.6), 2)
+
+func _draw_hud() -> void:
+	if player == null:
+		return
+	var font := ThemeDB.fallback_font
+	var vs := hud.size
+	# HP bar
+	hud.draw_rect(Rect2(16, 16, 240, 18), Color(0, 0, 0, 0.5))
+	hud.draw_rect(Rect2(16, 16, 240 * max(0.0, player.hp) / player.stats.max_hp, 18), Color(0.85, 0.25, 0.3))
+	hud.draw_string(font, Vector2(22, 30), "%d / %d" % [ceil(max(0.0, player.hp)), player.stats.max_hp], HORIZONTAL_ALIGNMENT_LEFT, -1, 13)
+	# XP bar
+	hud.draw_rect(Rect2(16, 38, 240, 8), Color(0, 0, 0, 0.5))
+	hud.draw_rect(Rect2(16, 38, 240 * xp / xp_needed(), 8), Color(0.4, 0.9, 1))
+	hud.draw_string(font, Vector2(16, 64), "Lv %d    %d$    Kills %d" % [level, money, kills], HORIZONTAL_ALIGNMENT_LEFT, -1, 15)
+	# Dash + ability cooldowns
+	var dash_ready: float = 1.0 - clamp(player.dash_cd / player.stats.dash_cd, 0.0, 1.0)
+	var ab_ready: float = 1.0 - clamp(player.ability_cd / player.ability.cooldown, 0.0, 1.0)
+	hud.draw_string(font, Vector2(16, 86), "Dash", HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
+	hud.draw_rect(Rect2(60, 78, 80 * dash_ready, 6), Color(0.6, 1, 0.8))
+	hud.draw_string(font, Vector2(16, 102), player.ability.name, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
+	hud.draw_rect(Rect2(100, 94, 80 * ab_ready, 6), Color(1, 0.9, 0.5))
+	# Wave timer
+	if state == "wave":
+		hud.draw_string(font, Vector2(0, 40), "Wave %d   %d" % [wave, ceil(wave_len - wave_time)], HORIZONTAL_ALIGNMENT_CENTER, vs.x, 26)
+	# Weapons
+	var x := 16.0
+	for w in player.weapons:
+		hud.draw_rect(Rect2(x, vs.y - 44, 120, 28), Color(0, 0, 0, 0.5))
+		hud.draw_rect(Rect2(x, vs.y - 44, 4, 28), GameData.TIER_COLORS[w.tier - 1])
+		hud.draw_string(font, Vector2(x + 10, vs.y - 25), "%s T%d" % [w.data.name, w.tier], HORIZONTAL_ALIGNMENT_LEFT, -1, 13)
+		x += 126
+	# Minimap
+	var mm := Rect2(vs.x - 176, 16, 160, 160)
+	hud.draw_rect(mm, Color(0, 0, 0, 0.45))
+	var k := mm.size.x / ARENA.size.x
+	for z in zones:
+		hud.draw_circle(mm.position + z.pos * k, 6, Color(GameData.ZONES[z.type].color, 0.35 if z.done else 0.9))
+	for e in enemies:
+		if is_instance_valid(e):
+			hud.draw_rect(Rect2(mm.position + e.global_position * k, Vector2(2, 2)), Color(1, 0.4, 0.4, 0.8))
+	hud.draw_circle(mm.position + player.global_position * k, 3, Color.WHITE)
+	# Arrows at the screen edge pointing to zones you haven't taken yet.
+	var center := vs / 2
+	for z in zones:
+		if z.done:
+			continue
+		var rel: Vector2 = (z.pos - player.global_position)
+		if absf(rel.x) < vs.x / 2 - 40 and absf(rel.y) < vs.y / 2 - 40:
+			continue
+		var dir := rel.normalized()
+		var edge: Vector2 = center + dir * min((vs.x / 2 - 40) / max(absf(dir.x), 0.01), (vs.y / 2 - 40) / max(absf(dir.y), 0.01))
+		var c: Color = GameData.ZONES[z.type].color
+		hud.draw_colored_polygon(PackedVector2Array([edge + dir * 14, edge + dir.orthogonal() * 8, edge - dir.orthogonal() * 8]), c)
+		hud.draw_string(font, edge - dir * 22 - Vector2(30, -4), GameData.ZONES[z.type].name, HORIZONTAL_ALIGNMENT_CENTER, 60, 11, c)
