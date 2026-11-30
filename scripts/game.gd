@@ -773,19 +773,21 @@ func _close_menu() -> void:
 
 func _make_menu(title: String, subtitle: String) -> VBoxContainer:
 	_close_menu()
-	menu = PanelContainer.new()
+	menu = CenterContainer.new()
+	menu.set_anchors_preset(Control.PRESET_FULL_RECT)
+	ui.add_child(menu)
+	var panel := PanelContainer.new()
+	menu.add_child(panel)
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = Color(0.06, 0.09, 0.08, 0.92)
 	sb.border_color = Color(0.5, 0.8, 0.6, 0.6)
 	sb.set_border_width_all(2)
 	sb.set_corner_radius_all(10)
 	sb.set_content_margin_all(18)
-	menu.add_theme_stylebox_override("panel", sb)
-	menu.set_anchors_preset(Control.PRESET_CENTER)
-	ui.add_child(menu)
+	panel.add_theme_stylebox_override("panel", sb)
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 8)
-	menu.add_child(box)
+	panel.add_child(box)
 	var l := Label.new()
 	l.text = title
 	l.add_theme_font_size_override("font_size", 28)
@@ -797,7 +799,6 @@ func _make_menu(title: String, subtitle: String) -> VBoxContainer:
 		s.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		s.modulate = Color(0.8, 0.9, 0.85)
 		box.add_child(s)
-	menu.resized.connect(func(): if is_instance_valid(menu): menu.position = (get_viewport().get_visible_rect().size - menu.size) / 2)
 	return box
 
 func _button(box: Container, text: String, cb: Callable, enabled := true) -> Button:
@@ -808,8 +809,8 @@ func _button(box: Container, text: String, cb: Callable, enabled := true) -> But
 	b.pressed.connect(func(): Audio.play("click", 0.05))
 	b.pressed.connect(cb)
 	box.add_child(b)
-	if box.get_child_count() <= 3 or not box.get_children().any(func(c): return c is Button and c.has_focus()):
-		b.call_deferred("grab_focus")
+	if box.get_children().filter(func(c): return c is Button and not c.disabled).size() == 1 and enabled:
+		b.call_deferred("grab_focus")  # first usable button gets keyboard focus
 	return b
 
 func _menu_character() -> void:
