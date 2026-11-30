@@ -16,6 +16,7 @@ Godot 4.5 game. Survive waves of blobs in a forest arena, with weapons that fire
 ## Where to change things
 - `scripts/data.gd`: all characters, traits, weapons, enemies, items, zones and numbers.
 - `scripts/paths.gd`: what each race, affinity and path does. Add a path: data in `PATHS` + a branch here.
+- `scripts/view3d.gd`: draws the game in 3D (camera, lights, trees, blobs, effects). The rules still run in 2D underneath. Run with `-- --2d` to see the old 2D look.
 - `scripts/game.gd`: waves, zones, shop, menus, effects, HUD.
 - `scripts/player.gd`, `scripts/enemy.gd`, `scripts/weapon.gd`: behavior.
 - `tools/make_textures.py`: makes every texture in `assets/` (`python tools/make_textures.py`).
