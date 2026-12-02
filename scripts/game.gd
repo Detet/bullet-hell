@@ -1,6 +1,6 @@
 extends Node2D
 ## The whole run: character + trait pick, waves, capture zones, pickups,
-## level-ups and the shop between waves. Enemy bullets use BulletUpHell.
+## level-ups and the druid's altar between waves. Enemy bullets use BulletUpHell.
 
 const PlayerScript := preload("res://scripts/player.gd")
 const EnemyScript := preload("res://scripts/enemy.gd")
@@ -22,7 +22,7 @@ var player: CharacterBody2D
 var enemies: Array = []
 var projectiles: Array = []
 var grenades: Array = []
-var pickups: Array = []        # {pos, z, vz, vel, kind:"xp"/"coin", value}
+var pickups: Array = []        # {pos, z, vz, vel, kind:"xp"/"ess"/"gear", value}
 var particles: Array = []
 var popups: Array = []
 var rings: Array = []          # expanding circles for abilities/explosions
@@ -47,10 +47,10 @@ var pending_levels := 0
 var kills := 0
 var trait_id := ""
 var paths: Node          # race, affinity, path unlocks (scripts/paths.gd)
+var essence: Node        # essences, element skills, imbues, gear drops (scripts/essence.gd)
 var view3d: Node3D       # 3D renderer (scripts/view3d.gd); run with -- --2d for the old 2D look
 var path_offered := false
 var shake_amt := 0.0
-var shop_offers: Array = []
 var items_owned: Array = []
 var combo := 0
 var combo_t := 0.0
@@ -63,7 +63,7 @@ var last_shard_ms := 0
 static var quick_start := false   # "Try again" skips the title screen
 var settings := {"music": 0.8, "sfx": 0.9, "shake": true}
 const SETTINGS_PATH := "user://settings.cfg"
-const TITLE := "Mossgrove"
+const TITLE := "Naturalist"
 
 # ================================================================ setup
 
@@ -447,6 +447,9 @@ func _start_run(char_id: String) -> void:
 	paths = preload("res://scripts/paths.gd").new()
 	paths.game = self
 	add_child(paths)
+	essence = preload("res://scripts/essence.gd").new()
+	essence.game = self
+	add_child(essence)
 
 func _apply_trait(id: String) -> void:
 	trait_id = id
@@ -493,8 +496,7 @@ func _after_wave_menus() -> void:
 		path_offered = true
 		_menu_path()
 	else:
-		_roll_shop()
-		_menu_shop()
+		_menu_altar()
 
 func _physics_process(delta: float) -> void:
 	shake_amt = max(0.0, shake_amt - delta * 30)
@@ -524,6 +526,7 @@ func _physics_process(delta: float) -> void:
 	_update_combo(delta)
 	_update_heartbeat(delta)
 	paths.update(delta)
+	essence.update(delta)
 	enemies = enemies.filter(func(e): return is_instance_valid(e) and not e.dead)
 	if player.trait_data.has("bubble"):
 		player.bubble_cd -= delta
@@ -600,11 +603,13 @@ func _roll_crit(dmg: float) -> Array:
 	var mult := 3.0 if paths and paths.has("deadeye") else 2.0
 	return [dmg * (mult if crit else 1.0), crit]
 
-func _hit(e: Node2D, dmg: float, cls: String, dir: Vector2, kb: float) -> bool:
+func _hit(e: Node2D, dmg: float, cls: String, dir: Vector2, kb: float, imb := {}) -> bool:
 	var r := _roll_crit(dmg)
 	var landed: bool = e.take_hit(r[0], cls, dir, kb, r[1])
 	if landed:
 		paths.on_hit(e, r[0], r[1])
+		if imb.has("imbue"):
+			essence.on_imbued_hit(e, r[0], imb.imbue, imb.imbue_rank)
 	if not landed and not e.dead:
 		Audio.play("block")
 	if landed:
@@ -620,11 +625,11 @@ func melee_hit(pos: Vector2, dir: Vector2, reach: float, arc: float, dmg: float,
 			continue
 		var to: Vector2 = e.global_position - pos
 		if to.length() < reach + e.d.radius and absf(dir.angle_to(to)) < arc / 2 + 0.2:
-			_hit(e, dmg, data["class"], to.normalized(), data.knockback)
+			_hit(e, dmg, data["class"], to.normalized(), data.knockback, data)
 
 func spawn_projectile(pos: Vector2, vel: Vector2, dmg: float, data: Dictionary, reach: float) -> void:
 	projectiles.append({"pos": pos, "vel": vel, "dmg": dmg, "cls": data["class"], "pierce": data.get("pierce", 0) + (1 if paths.has("deadeye") else 0),
-		"life": reach / vel.length(), "kb": data.knockback, "burn": data.get("burn", 0.0), "slow": data.get("slow", 0.0), "color": data.color, "hit": {}})
+		"life": reach / vel.length(), "kb": data.knockback, "burn": data.get("burn", 0.0), "slow": data.get("slow", 0.0), "color": data.color, "hit": {}, "data": data})
 
 func _update_projectiles(delta: float) -> void:
 	for p in projectiles.duplicate():
@@ -639,7 +644,7 @@ func _update_projectiles(delta: float) -> void:
 			if p.pos.distance_squared_to(e.global_position + Vector2(0, -10)) < pow(e.d.radius + 5, 2):
 				p.hit[e] = true
 				var dir: Vector2 = p.vel.normalized()
-				if _hit(e, p.dmg, p.cls, dir, p.kb):
+				if _hit(e, p.dmg, p.cls, dir, p.kb, p.data):
 					if p.burn > 0:
 						e.apply_burn(p.burn + player.stats.elemental * 0.5, 2.0)
 					if p.slow > 0 and is_instance_valid(e):
@@ -666,7 +671,7 @@ func _update_grenades(delta: float) -> void:
 			shake(4)
 			for e in enemies.duplicate():
 				if is_instance_valid(e) and not e.dead and e.global_position.distance_to(g.to) < blast + e.d.radius:
-					_hit(e, g.dmg, g.data["class"], (e.global_position - g.to).normalized(), g.data.knockback)
+					_hit(e, g.dmg, g.data["class"], (e.global_position - g.to).normalized(), g.data.knockback, g.data)
 
 ## Exploding blobs: hurt the player AND other blobs - lure them into crowds.
 func explosion(pos: Vector2, radius: float, dmg: float, from_enemy: bool) -> void:
@@ -738,6 +743,17 @@ func on_enemy_killed(e: Node2D) -> void:
 	for i in e.d.xp * loot:
 		pickups.append({"pos": e.global_position, "z": 0.0, "vz": randf_range(150, 260),
 			"vel": Vector2(randf_range(-90, 90), randf_range(-90, 90)), "kind": "xp", "value": 1.0})
+	var el_v = GameData.ENEMY_ELEMENT.get(e.type, "earth")
+	var el: String = el_v.pick_random() if el_v is Array else el_v
+	var n_ess := 5 if e.elite else (1 if randf() < GameData.ESSENCE_DROP else 0)
+	for i in n_ess:
+		pickups.append({"pos": e.global_position, "z": 0.0, "vz": randf_range(180, 280),
+			"vel": Vector2(randf_range(-110, 110), randf_range(-110, 110)), "kind": "ess", "el": el, "value": 1.0})
+	if randf() < (GameData.ELITE_GEAR_DROP if e.elite else GameData.GEAR_DROP + wave * 0.001):
+		var g: Dictionary = essence.roll_gear()
+		pickups.append({"pos": e.global_position, "z": 0.0, "vz": 380.0, "vel": Vector2.ZERO, "kind": "gear", "gear": g, "value": 1.0})
+		popup(e.global_position + Vector2(0, -40), "Loot!", GameData.TIER_COLORS[g.rarity], 1.0, 16)
+		rings.append({"pos": e.global_position, "r": 6.0, "max": 60.0, "color": GameData.TIER_COLORS[g.rarity], "t": 1.0})
 	splats.append({"pos": e.global_position, "color": blob_colors.get(e.type, Color.GREEN), "r": e.d.radius * randf_range(1.0, 1.6), "rot": randf() * TAU, "a": 0.55})
 	if splats.size() > 160:
 		splats.pop_front()
@@ -766,6 +782,13 @@ func _update_pickups(delta: float) -> void:
 			_collect(p)
 
 func _collect(p: Dictionary) -> void:
+	if p.kind == "ess":
+		essence.add(p.el, 1)
+		Audio.play("shard", 0.1, -6.0)
+		return
+	if p.kind == "gear":
+		essence.take_gear(p.gear)
+		return
 	if p.kind == "xp":
 		if state == "wave":
 			shard_streak = shard_streak + 1 if Time.get_ticks_msec() - last_shard_ms < 400 else 0
@@ -852,33 +875,6 @@ func add_weapon(id: String, tier: int) -> bool:
 	add_child(w)
 	w.global_position = player.global_position
 	return true
-
-func _roll_shop() -> void:
-	shop_offers.clear()
-	for i in 5:
-		if randf() < 0.45:
-			var id: String = GameData.WEAPONS.keys().pick_random()
-			var tier := 2 if (wave >= 4 and randf() < 0.3) else 1
-			shop_offers.append({"kind": "weapon", "id": id, "tier": tier,
-				"price": int(GameData.WEAPONS[id].price * tier * 1.6 * (1.0 + wave * 0.25))})
-		else:
-			var id: String = GameData.ITEMS.keys().pick_random()
-			shop_offers.append({"kind": "item", "id": id, "price": int(GameData.ITEMS[id].price * (1.0 + wave * 0.25))})
-
-func _buy(i: int) -> void:
-	var o: Dictionary = shop_offers[i]
-	if money < o.price:
-		return
-	if o.kind == "weapon":
-		if not add_weapon(o.id, o.tier):
-			return
-	else:
-		player.add_stats(GameData.ITEMS[o.id].stats)
-		items_owned.append(o.id)
-	money -= o.price
-	Audio.play("buy", 0.0)
-	shop_offers.remove_at(i)
-	_menu_shop()
 
 # ================================================================ menus
 
@@ -973,28 +969,78 @@ func _menu_level_up() -> void:
 		var k: String = up.keys()[0]
 		_button(box, "+%s %s" % [str(up[k]), GameData.STAT_NAMES[k]], func(): player.add_stats(up); _after_wave_menus())
 
-func _menu_shop() -> void:
-	var box := _make_menu("Shop  -  wave %d done" % wave, "Money: %d$     Weapons %d/%d (buy a copy to merge)" % [money, player.weapons.size(), GameData.MAX_WEAPONS] + _paths_line())
-	for i in shop_offers.size():
-		var o: Dictionary = shop_offers[i]
-		var label := ""
-		if o.kind == "weapon":
-			var w: Dictionary = GameData.WEAPONS[o.id]
-			label = "%s  (Tier %d %s)  dmg %d  -  %d$" % [w.name, o.tier, w["class"], w.damage[o.tier - 1], o.price]
-		else:
-			var it: Dictionary = GameData.ITEMS[o.id]
-			var parts := []
-			for k in it.stats:
-				parts.append("%s%s %s" % ["+" if it.stats[k] > 0 else "", str(it.stats[k]), GameData.STAT_NAMES[k]])
-			label = "%s  (%s)  -  %d$" % [it.name, ", ".join(parts), o.price]
-		var fits: bool = o.kind != "weapon" or player.weapons.size() < GameData.MAX_WEAPONS \
-			or player.weapons.any(func(w): return w.id == o.id and w.tier == o.tier and o.tier < 4)
-		if not fits:
-			label += "  (slots full)"
-		_button(box, label, _buy.bind(i), money >= o.price and fits)
-	var reroll := 2 + wave
-	_button(box, "Reroll  -  %d$" % reroll, func(): if money >= reroll: money -= reroll; _roll_shop(); _menu_shop(), money >= reroll)
+## Between waves: spend essences on skills and imbues, equip found gear.
+func _menu_altar(note := "") -> void:
+	var e = essence
+	var line := "   ".join(e.ess.keys().map(func(k): return "%s %d" % [GameData.ELEMENTS[k].name, e.ess[k]]))
+	var box := _make_menu("Druid's altar  -  wave %d done" % wave, line + "     %d$" % money + _paths_line())
+	if note != "":
+		var l := Label.new()
+		l.text = note
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		l.modulate = Color(1, 0.9, 0.6)
+		box.add_child(l)
+	for i in e.pack.size():
+		var g: Dictionary = e.pack[i]
+		_button(box, "Found: %s (Tier %d)  -  equip or salvage" % [e.gear_name(g), g.tier], _menu_gear.bind(i))
+	for id in GameData.SKILLS:
+		if not e.visible_skill(id):
+			continue
+		var sk: Dictionary = GameData.SKILLS[id]
+		var r: int = e.skills.get(id, 0)
+		if r >= GameData.SKILL_MAX_RANK:
+			continue
+		var price := " + ".join(sk.els.map(func(el): return "%d %s" % [e.cost(id), GameData.ELEMENTS[el].name]))
+		var head = ("Learn " if r == 0 else "Rank %d: " % (r + 1)) + sk.name + ("  (fusion)" if sk.els.size() > 1 else "")
+		_button(box, "%s  -  %s\n%s" % [head, price, sk.desc], func(): e.learn(id); _menu_altar("%s learned!" % sk.name), e.can_learn(id))
+	_button(box, "Imbue a weapon with an element", _menu_imbue)
+	var cache := 20 + wave * 6
+	_button(box, "Open a mystery cache  -  %d$" % cache, _open_cache.bind(cache), money >= cache)
 	_button(box, "Start wave %d  >" % (wave + 1), _next_wave)
+
+func _menu_gear(i: int) -> void:
+	var g: Dictionary = essence.pack[i]
+	var w: Dictionary = GameData.WEAPONS[g.id]
+	var box := _make_menu(essence.gear_name(g), "%s, Tier %d, %d damage" % [w["class"], g.tier, w.damage[g.tier - 1]])
+	if player.weapons.size() < GameData.MAX_WEAPONS or player.weapons.any(func(o): return o.id == g.id and o.tier == g.tier and g.tier < 4):
+		_button(box, "Equip", _equip_gear.bind(i, -1))
+	else:
+		for slot in player.weapons.size():
+			var old: Node2D = player.weapons[slot]
+			_button(box, "Swap for %s T%d (it gets salvaged)" % [old.data.name, old.tier], _equip_gear.bind(i, slot))
+	_button(box, "Salvage into %d random essence" % (3 * g.tier), func(): essence.salvage(g); essence.pack.remove_at(i); _menu_altar("Salvaged"))
+	_button(box, "Back", _menu_altar)
+
+func _open_cache(price: int) -> void:
+	money -= price
+	var g: Dictionary = essence.roll_gear()
+	essence.take_gear(g)
+	var extra: String = "  (" + essence.stats_text(g.stats) + ")" if g.type == "charm" else ""
+	_menu_altar("The cache held: %s%s" % [essence.gear_name(g), extra])
+
+## slot -1 = free hand (or merge); otherwise the old weapon there is salvaged.
+func _equip_gear(i: int, slot: int) -> void:
+	var g: Dictionary = essence.pack[i]
+	essence.pack.remove_at(i)
+	if slot >= 0:
+		var old: Node2D = player.weapons[slot]
+		essence.salvage({"tier": old.tier})
+		player.weapons.remove_at(slot)
+		old.queue_free()
+	add_weapon(g.id, g.tier)
+	_menu_altar("Equipped %s" % essence.gear_name(g))
+
+func _menu_imbue() -> void:
+	var box := _make_menu("Imbue a weapon", "Same element again = stronger (max rank 3). A new element replaces the old one")
+	for w in player.weapons:
+		for el in GameData.ELEMENTS:
+			var c: int = essence.imbue_cost(w, el)
+			if c > 1000:
+				continue
+			var now := " (rank %d)" % w.data.imbue_rank if w.data.get("imbue", "") == el else ""
+			_button(box, "%s T%d + %s%s  -  %d %s\n%s" % [w.data.name, w.tier, GameData.ELEMENTS[el].name, now, c, GameData.ELEMENTS[el].name, GameData.IMBUE_DESC[el]],
+				func(): essence.imbue(w, el); _menu_altar("%s is now imbued with %s" % [w.data.name, GameData.ELEMENTS[el].name]), essence.ess[el] >= c)
+	_button(box, "Back", _menu_altar)
 
 func _paths_line() -> String:
 	var s := ""
@@ -1031,7 +1077,7 @@ func _menu_title() -> void:
 		world.add_child(camera)   # drifts over the forest until a run starts
 		camera.global_position = GameData.ARENA_SIZE / 2
 		camera.make_current()
-	var box := _make_menu(TITLE, "A calm forest. Very many blobs.")
+	var box := _make_menu(TITLE, "The forest is restless.")
 	box.get_child(0).add_theme_font_size_override("font_size", 52)
 	_button(box, "Play", func(): state = "select"; _menu_character())
 	_button(box, "Settings", _menu_settings.bind(_menu_title))
@@ -1299,6 +1345,16 @@ func _draw_hud() -> void:
 	hud.draw_rect(Rect2(60, 78, 80 * dash_ready, 6), Color(0.6, 1, 0.8))
 	hud.draw_string(font, Vector2(16, 102), player.ability.name, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
 	hud.draw_rect(Rect2(100, 94, 80 * ab_ready, 6), Color(1, 0.9, 0.5))
+	# Essences
+	var ex := 16.0
+	for el in essence.ess:
+		hud.draw_circle(Vector2(ex + 5, 117), 5, GameData.ELEMENTS[el].color)
+		hud.draw_string(font, Vector2(ex + 14, 122), str(essence.ess[el]), HORIZONTAL_ALIGNMENT_LEFT, -1, 13)
+		ex += 52
+	var sy := 140.0
+	for id in essence.skills:
+		hud.draw_string(font, Vector2(16, sy), "%s %s" % [GameData.SKILLS[id].name, "I".repeat(essence.skills[id])], HORIZONTAL_ALIGNMENT_LEFT, -1, 11, GameData.ELEMENTS[GameData.SKILLS[id].els[0]].color)
+		sy += 14
 	# Wave timer
 	if state == "wave":
 		hud.draw_string(font, Vector2(0, 40), "Wave %d   %d" % [wave, ceil(wave_len - wave_time)], HORIZONTAL_ALIGNMENT_CENTER, vs.x, 26)
@@ -1308,6 +1364,8 @@ func _draw_hud() -> void:
 		hud.draw_rect(Rect2(x, vs.y - 44, 120, 28), Color(0, 0, 0, 0.5))
 		hud.draw_rect(Rect2(x, vs.y - 44, 4, 28), GameData.TIER_COLORS[w.tier - 1])
 		hud.draw_string(font, Vector2(x + 10, vs.y - 25), "%s T%d" % [w.data.name, w.tier], HORIZONTAL_ALIGNMENT_LEFT, -1, 13)
+		if w.data.has("imbue"):
+			hud.draw_circle(Vector2(x + 110, vs.y - 30), 4, GameData.ELEMENTS[w.data.imbue].color)
 		x += 126
 	# Minimap
 	var mm := Rect2(vs.x - 176, 16, 160, 160)
