@@ -69,10 +69,10 @@ func _cone_mesh() -> CylinderMesh:
 	c.top_radius = 0.0
 	c.bottom_radius = 1.0
 	c.height = 1.0
-	c.radial_segments = 6
+	c.radial_segments = 12
 	return c
 
-func _sphere(r: float, rings := 8, seg := 12) -> SphereMesh:
+func _sphere(r: float, rings := 12, seg := 18) -> SphereMesh:
 	var s := SphereMesh.new()
 	s.radius = r
 	s.height = r * 2
@@ -80,13 +80,44 @@ func _sphere(r: float, rings := 8, seg := 12) -> SphereMesh:
 	s.radial_segments = seg
 	return s
 
+## Smooth sphere with soft noise bumps (organic, not faceted). The normals stay
+## the sphere's, so light wraps softly over the bumps.
+func _lumpy(amp: float, seed_: int, rings := 14, seg := 22) -> ArrayMesh:
+	var arr: Array = _sphere(1.0, rings, seg).get_mesh_arrays()
+	var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+	var n := FastNoiseLite.new()
+	n.seed = seed_
+	n.frequency = 0.9
+	for i in verts.size():
+		verts[i] *= 1.0 + amp * n.get_noise_3dv(verts[i] * 2.0)
+	arr[Mesh.ARRAY_VERTEX] = verts
+	var m := ArrayMesh.new()
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	return m
+
+## Soft cellular noise used as a leafy / mossy detail texture (triplanar).
+func _detail_tex(freq: float) -> NoiseTexture2D:
+	var n := FastNoiseLite.new()
+	n.noise_type = FastNoiseLite.TYPE_CELLULAR
+	n.frequency = freq
+	n.fractal_octaves = 2
+	var t := NoiseTexture2D.new()
+	t.noise = n
+	t.width = 256
+	t.height = 256
+	t.seamless = true
+	t.color_ramp = Gradient.new()
+	t.color_ramp.set_color(0, Color(0.62, 0.62, 0.62))
+	t.color_ramp.set_color(1, Color(1.15, 1.15, 1.15))
+	return t
+
 func _build_env() -> void:
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color(0.02, 0.03, 0.04)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.35, 0.45, 0.6)
-	env.ambient_light_energy = 0.26
+	env.ambient_light_energy = 0.3
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 	env.tonemap_exposure = 1.1
 	env.glow_enabled = true
@@ -96,7 +127,7 @@ func _build_env() -> void:
 	# Gloom: blue-grey distance fog plus a low layer of ground mist.
 	env.fog_enabled = true
 	env.fog_light_color = Color(0.09, 0.12, 0.14)
-	env.fog_density = 0.01
+	env.fog_density = 0.013
 	env.fog_height = 0.6
 	env.fog_height_density = 0.06
 	var we := WorldEnvironment.new()
@@ -109,6 +140,7 @@ func _build_env() -> void:
 	moon.rotation = Vector3(deg_to_rad(-42), deg_to_rad(-35), 0)
 	moon.shadow_enabled = true
 	moon.directional_shadow_max_distance = 45.0
+	moon.shadow_blur = 2.5   # soft-edged shadows
 	add_child(moon)
 	# Hero lantern: the warm pool of light everything else is measured against.
 	torch.light_color = Color(1.0, 0.72, 0.42)
@@ -159,30 +191,23 @@ func _build_env() -> void:
 
 func _build_ground() -> void:
 	var size: Vector2 = GameData.ARENA_SIZE * S
-	var outside := MeshInstance3D.new()
+	var ground := MeshInstance3D.new()
 	var pm := PlaneMesh.new()
-	pm.size = size + Vector2(60, 60)
-	outside.mesh = pm
-	var om := StandardMaterial3D.new()
-	om.albedo_texture = preload("res://assets/forest_floor.png")
-	om.uv1_scale = Vector3(pm.size.x / 8.0, pm.size.y / 8.0, 1)
-	om.albedo_color = Color(0.75, 0.75, 0.7)
-	om.roughness = 1.0
-	outside.material_override = om
-	outside.position = Vector3(size.x / 2, -0.02, size.y / 2)
-	add_child(outside)
-	var inner := MeshInstance3D.new()
-	var gm := PlaneMesh.new()
-	gm.size = size
-	inner.mesh = gm
-	var mat := StandardMaterial3D.new()
-	mat.albedo_texture = preload("res://assets/ground.png")
-	mat.uv1_scale = Vector3(size.x / 8.0, size.y / 8.0, 1)
-	mat.albedo_color = Color(0.62, 0.66, 0.6)
-	mat.roughness = 1.0
-	inner.material_override = mat
-	inner.position = Vector3(size.x / 2, 0, size.y / 2)
-	add_child(inner)
+	pm.size = size + Vector2(80, 80)
+	ground.mesh = pm
+	var sm := ShaderMaterial.new()
+	sm.shader = preload("res://assets/shaders/ground3d.gdshader")
+	sm.set_shader_parameter("ground_tex", preload("res://assets/ground.png"))
+	sm.set_shader_parameter("floor_tex", preload("res://assets/forest_floor.png"))
+	var nt := NoiseTexture2D.new()
+	nt.noise = FastNoiseLite.new()
+	nt.noise.frequency = 0.012
+	nt.seamless = true
+	sm.set_shader_parameter("noise_tex", nt)
+	sm.set_shader_parameter("arena_size", size)
+	ground.material_override = sm
+	ground.position = Vector3(size.x / 2, 0, size.y / 2)
+	add_child(ground)
 
 ## Reads the 2D world's trees, rocks, grass and crystals and builds 3D versions.
 func _build_static() -> void:
@@ -205,19 +230,24 @@ func _build_static() -> void:
 	var bark := _mat(Color(0.42, 0.3, 0.2))
 	var leaf := _mat(Color(1, 1, 1))
 	leaf.roughness = 0.9
+	leaf.albedo_texture = _detail_tex(0.06)
+	leaf.uv1_triplanar = true
+	leaf.uv1_scale = Vector3.ONE * 0.6
+	bark.albedo_texture = _detail_tex(0.12)
+	bark.uv1_triplanar = true
 	# Round leafy trees: trunk + two puffy canopy balls.
 	var trunk := CylinderMesh.new()
 	trunk.top_radius = 0.18
 	trunk.bottom_radius = 0.28
 	trunk.height = 1.6
-	trunk.radial_segments = 7
+	trunk.radial_segments = 14
 	var t_mm := _new_mm("trunks", trunk, bark, trees.size() + pines.size())
-	var c_mm := _new_mm("canopy", _sphere(1.0, 6, 9), leaf, trees.size() * 2)
+	var c_mm := _new_mm("canopy", _lumpy(0.28, 7), leaf, trees.size() * 3)
 	var cone := CylinderMesh.new()
 	cone.top_radius = 0.0
 	cone.bottom_radius = 1.0
 	cone.height = 1.0
-	cone.radial_segments = 8
+	cone.radial_segments = 18
 	var p_mm := _new_mm("pines", cone, leaf, pines.size() * 3)
 	var i := 0
 	var ci := 0
@@ -229,12 +259,13 @@ func _build_static() -> void:
 		t_mm.set_instance_color(i, Color(1, 1, 1))
 		i += 1
 		var g := Color(0.33, 0.62, 0.3).darkened(randf_range(0.0, 0.25)) * dark
-		c_mm.set_instance_transform(ci, Transform3D(Basis().scaled(Vector3(1.5, 1.25, 1.5) * sc), base + Vector3(0, 2.4 * sc, 0)))
-		c_mm.set_instance_color(ci, g)
-		ci += 1
-		c_mm.set_instance_transform(ci, Transform3D(Basis().scaled(Vector3(1.0, 0.9, 1.0) * sc), base + Vector3(0.3, 3.3 * sc, 0.2)))
-		c_mm.set_instance_color(ci, g.lightened(0.12))
-		ci += 1
+		# three overlapping puffs, each turned so its bumps differ
+		for k in 3:
+			var sz: Vector3 = [Vector3(1.55, 1.2, 1.55), Vector3(1.05, 0.95, 1.05), Vector3(0.9, 0.8, 0.9)][k] * sc
+			var off: Vector3 = [Vector3(0, 2.4, 0), Vector3(0.35, 3.25, 0.2), Vector3(-0.55, 2.9, -0.3)][k] * sc
+			c_mm.set_instance_transform(ci, Transform3D(Basis(Vector3.UP, randf() * TAU).scaled(sz), base + off))
+			c_mm.set_instance_color(ci, g.lightened(0.07 * k))
+			ci += 1
 	var pi := 0
 	for t in pines:
 		var sc: float = t[1]
@@ -252,25 +283,28 @@ func _build_static() -> void:
 	t_mm.visible_instance_count = i
 	c_mm.visible_instance_count = ci
 	p_mm.visible_instance_count = pi
-	# Rocks: squashed grey lumps.
-	var r_mm := _new_mm("rocks", _sphere(0.8, 5, 7), _mat(Color(1, 1, 1)), rocks.size())
+	# Rocks: squashed mossy lumps.
+	var rock_mat := _mat(Color(1, 1, 1))
+	rock_mat.albedo_texture = _detail_tex(0.09)
+	rock_mat.uv1_triplanar = true
+	var r_mm := _new_mm("rocks", _lumpy(0.35, 3, 10, 16), rock_mat, rocks.size())
 	for k in rocks.size():
 		var sc: float = rocks[k][1]
-		var b := Basis(Vector3.UP, randf() * TAU).scaled(Vector3(1.2, 0.7, 1.0) * sc)
+		var b := Basis(Vector3.UP, randf() * TAU).scaled(Vector3(1.2, 0.7, 1.0) * sc * 0.8)
 		r_mm.set_instance_transform(k, Transform3D(b, v3(rocks[k][0], 0.25)))
-		r_mm.set_instance_color(k, Color(0.55, 0.57, 0.6).darkened(randf_range(0, 0.2)))
+		r_mm.set_instance_color(k, Color(0.52, 0.5, 0.42).lerp(Color(0.4, 0.5, 0.3), randf() * 0.5).darkened(randf_range(0, 0.15)))
 	r_mm.visible_instance_count = rocks.size()
 	# Grass tufts: little cones, no shadows (cheap). Flowers: a stem dot + bloom.
 	var blade := CylinderMesh.new()
 	blade.top_radius = 0.0
-	blade.bottom_radius = 0.09
-	blade.height = 0.45
-	blade.radial_segments = 4
-	var g_mm := _new_mm("grass", blade, _mat(Color(1, 1, 1)), tufts.size() * 3, false)
+	blade.bottom_radius = 0.05
+	blade.height = 0.5
+	blade.radial_segments = 6
+	var g_mm := _new_mm("grass", blade, _mat(Color(1, 1, 1)), tufts.size() * 6, false)
 	var gi := 0
 	for t in tufts:
-		for k in 3:
-			var off := Vector3(randf_range(-0.15, 0.15), 0.2, randf_range(-0.15, 0.15))
+		for k in 6:
+			var off := Vector3(randf_range(-0.22, 0.22), 0.2, randf_range(-0.22, 0.22))
 			var b := Basis(Vector3(randf_range(-1, 1), 0, randf_range(-1, 1)).normalized(), randf_range(0.0, 0.35)).scaled(Vector3.ONE * t[1])
 			g_mm.set_instance_transform(gi, Transform3D(b, v3(t[0]) + off))
 			g_mm.set_instance_color(gi, Color(0.4, 0.68, 0.32).darkened(randf_range(0, 0.3)))
@@ -321,7 +355,7 @@ func _build_dynamic() -> void:
 	body.roughness = 0.35
 	body.rim_enabled = true
 	body.rim = 0.4
-	_new_mm("blobs", _sphere(1.0, 10, 14), body, 1500)
+	_new_mm("blobs", _sphere(1.0, 16, 24), body, 1500)
 	_new_mm("glowblobs", _sphere(1.0, 8, 10), _mat(Color(1, 1, 1), true), 800, false)
 	_new_mm("eyes", _sphere(1.0, 6, 8), _mat(Color(1, 1, 1), true), 3000, false)
 	_new_mm("extras", _cone_mesh(), _mat(Color(1, 1, 1)), 3000, false)
@@ -329,7 +363,7 @@ func _build_dynamic() -> void:
 	disc.top_radius = 1.0
 	disc.bottom_radius = 1.0
 	disc.height = 1.0
-	disc.radial_segments = 12
+	disc.radial_segments = 24
 	_new_mm("shields", disc, _mat(Color(1, 1, 1)), 300)
 	var glow := _mat(Color(1, 1, 1), true)
 	_new_mm("shots", _sphere(1.0, 4, 6), glow, 1500, false)
@@ -406,8 +440,8 @@ func _capsule(r: float, h: float) -> CapsuleMesh:
 	var c := CapsuleMesh.new()
 	c.radius = r
 	c.height = h
-	c.radial_segments = 8
-	c.rings = 3
+	c.radial_segments = 16
+	c.rings = 6
 	return c
 
 func _cone(r: float, h: float) -> CylinderMesh:
@@ -415,7 +449,7 @@ func _cone(r: float, h: float) -> CylinderMesh:
 	c.top_radius = r * 0.35
 	c.bottom_radius = r
 	c.height = h
-	c.radial_segments = 8
+	c.radial_segments = 16
 	return c
 
 func _dress_hero(id: String) -> void:
